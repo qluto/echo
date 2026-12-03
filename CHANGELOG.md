@@ -3,6 +3,8 @@
 The app's "What's new" screen and the GitHub release notes show this file as is.
 Before each release, rename `## Unreleased` to `## vX.Y.Z — YYYY-MM-DD`, then tag (the release fails without the section).
 
+## Unreleased
+
 ## v0.17.0 — 2026-12-03
 
 ### Added
