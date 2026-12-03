@@ -11,6 +11,7 @@ pub mod encoder;
 pub mod haas;
 pub mod hf;
 pub mod llm;
+pub mod nemo;
 pub mod nn;
 pub mod parakeet;
 mod gpu;

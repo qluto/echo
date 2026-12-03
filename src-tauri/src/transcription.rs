@@ -48,7 +48,7 @@ impl NotesLlm {
 }
 
 /// ASR models the picker offers; all are served in-process.
-const AVAILABLE_MODELS: [&str; 9] = [
+const AVAILABLE_MODELS: [&str; 11] = [
     "mlx-community/whisper-large-v3-turbo",
     "mlx-community/whisper-large-v3",
     "mlx-community/whisper-medium",
@@ -57,6 +57,9 @@ const AVAILABLE_MODELS: [&str; 9] = [
     "mlx-community/whisper-tiny",
     "mlx-community/parakeet-tdt_ctc-0.6b-ja",
     rust_asr::haas::HAAS_MODEL_ID,
+    // DeNA's fine-tunes on conversational speech (.nemo, converted on first load).
+    rust_asr::nemo::PARAKEET_JA_DIALOGUE.id,
+    rust_asr::nemo::HAAS_JA_DIALOGUE.id,
     "CohereLabs/cohere-transcribe-03-2026",
 ];
 
@@ -286,7 +289,9 @@ impl ASREngine {
 
     /// HF hub cache repo dir name for a model id (for local cache checks).
     fn cache_repo(name: &str) -> Option<&'static str> {
-        if rust_asr::is_cohere_model(name) {
+        if let Some(nemo) = rust_asr::nemo::model(name) {
+            Some(nemo.cache_repo)
+        } else if rust_asr::is_cohere_model(name) {
             Some("models--CohereLabs--cohere-transcribe-03-2026")
         } else if rust_asr::is_whisper_model(name) {
             Some("models--ggerganov--whisper.cpp")
@@ -307,8 +312,10 @@ impl ASREngine {
 
     pub fn is_model_cached(&mut self, model_name: Option<&str>) -> Result<ModelCacheStatus> {
         let target = model_name.unwrap_or(&self.active_model).to_string();
-        let cached = match (Self::cache_repo(&target), self.hub_dir.as_ref()) {
-            (Some(repo), Some(hub)) => hub.join(repo).join("snapshots").exists(),
+        let cached = match (rust_asr::nemo::model(&target), Self::cache_repo(&target), self.hub_dir.as_ref()) {
+            // Ready only once converted: the download alone is a .nemo.
+            (Some(nemo), _, Some(hub)) => nemo.is_converted(hub),
+            (None, Some(repo), Some(hub)) => hub.join(repo).join("snapshots").exists(),
             _ => false,
         };
         Ok(ModelCacheStatus {
@@ -365,12 +372,12 @@ impl ASREngine {
         } else if rust_asr::is_parakeet_model(&model) {
             log::info!("Loading Parakeet (full Rust / MLX): {model}");
             let eng =
-                ParakeetEngine::load(&hub).map_err(|e| anyhow!("Failed to load Parakeet: {e}"))?;
+                ParakeetEngine::load(&hub, &model).map_err(|e| anyhow!("Failed to load Parakeet: {e}"))?;
             self.parakeet = Some(eng);
             self.parakeet_loaded = true;
         } else if rust_asr::is_haas_model(&model) {
             log::info!("Loading Haas (full Rust / MLX): {model}");
-            let eng = HaasEngine::load(&hub).map_err(|e| anyhow!("Failed to load Haas: {e}"))?;
+            let eng = HaasEngine::load(&hub, &model).map_err(|e| anyhow!("Failed to load Haas: {e}"))?;
             self.haas = Some(eng);
             self.haas_loaded = true;
         } else if rust_asr::is_cohere_model(&model) {
@@ -836,6 +843,23 @@ mod in_process_tests {
         engine.set_model(rust_asr::haas::HAAS_MODEL_ID).expect("set");
         assert!(engine.load_model().expect("load").loaded);
         assert!(engine.transcribe(WAV, Some("ja")).expect("transcribe").success);
+    }
+
+    /// DeNA's dialogue fine-tunes, once downloaded and converted (the first
+    /// load of each in the app, or `rust-asr batch parakeet-dialogue …`).
+    #[test]
+    fn dialogue_models_route_in_process() {
+        let Some(mut engine) = engine_with_hub() else { return };
+        for nemo in [&rust_asr::nemo::PARAKEET_JA_DIALOGUE, &rust_asr::nemo::HAAS_JA_DIALOGUE] {
+            assert!(AVAILABLE_MODELS.contains(&nemo.id));
+            if !engine.is_model_cached(Some(nemo.id)).expect("cached").cached {
+                eprintln!("skipping: {} not converted", nemo.id);
+                continue;
+            }
+            engine.set_model(nemo.id).expect("set");
+            assert!(engine.load_model().expect("load").loaded);
+            assert!(engine.transcribe(WAV, Some("ja")).expect("transcribe").success);
+        }
     }
 
     #[test]

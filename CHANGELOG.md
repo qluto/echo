@@ -5,6 +5,11 @@ Before each release, rename `## Unreleased` to `## vX.Y.Z — YYYY-MM-DD`, then 
 
 ## Unreleased
 
+## v0.17.0 — 2026-12-03
+
+### Added
+- Two Japanese speech recognition models tuned for conversation: DeNA's dialogue versions of Parakeet TDT and Haas (Settings → Model). They keep fillers like "えーと" and punctuate natural speech better, which helps meetings and casual dictation. The first use downloads about 2.5 GB and prepares the model once.
+
 ## v0.16.0 — 2026-11-16
 
 ### Added

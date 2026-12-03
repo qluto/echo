@@ -133,26 +133,51 @@ fn main() -> Result<()> {
             Ok(())
         }
         "pk-run" => {
-            let wav = args.get(2).ok_or_else(|| anyhow!("usage: pk-run <wav>"))?;
+            // usage: pk-run <wav> [model id] (default: mlx-community/parakeet-tdt_ctc-0.6b-ja)
+            let wav = args.get(2).ok_or_else(|| anyhow!("usage: pk-run <wav> [model]"))?;
+            let model = args.get(3).map(String::as_str).unwrap_or(rust_asr::parakeet::PARAKEET_MODEL_ID);
             let home = std::env::var("HOME").unwrap_or_default();
             let hub = format!("{home}/Library/Caches/io.qluto.echo/huggingface/hub");
             let t = std::time::Instant::now();
-            let eng = rust_asr::ParakeetEngine::load(std::path::Path::new(&hub))?;
+            let eng = rust_asr::ParakeetEngine::load(std::path::Path::new(&hub), model)?;
             println!("parakeet loaded in {:?}", t.elapsed());
             let t = std::time::Instant::now();
             let out = eng.transcribe_wav(wav, "ja")?;
             println!("text: {:?} in {:?}", out.text, t.elapsed());
             Ok(())
         }
+        "nemo-convert" => {
+            // usage: nemo-convert <haas|parakeet> <model.nemo> <out_dir>
+            // Convert a NeMo checkpoint as the app does on first load (to
+            // compare against an MLX conversion of the same checkpoint).
+            let (layout, nemo, out) = match (args.get(2).map(String::as_str), args.get(3), args.get(4)) {
+                (Some("haas"), Some(n), Some(o)) => (rust_asr::nemo::Layout::Haas, n, o),
+                (Some("parakeet"), Some(n), Some(o)) => (rust_asr::nemo::Layout::Parakeet, n, o),
+                _ => return Err(anyhow!("usage: nemo-convert <haas|parakeet> <model.nemo> <out_dir>")),
+            };
+            let out = std::path::Path::new(out);
+            let files = rust_asr::nemo::Converted {
+                safetensors: out.join("model.safetensors"),
+                tokenizer_model: out.join("tokenizer.model"),
+                tokenizer_vocab: out.join("tokenizer.vocab"),
+            };
+            let t = std::time::Instant::now();
+            rust_asr::nemo::convert(std::path::Path::new(nemo), layout, &files)?;
+            println!("converted in {:?}", t.elapsed());
+            Ok(())
+        }
         "haas-run" => {
             // usage: haas-run <wav> [<wav> ...] — load once, transcribe each.
+            // ECHO_HAAS_MODEL picks the model (default: the pinned Haas-ja-v1.0).
             if args.len() < 3 {
                 return Err(anyhow!("usage: haas-run <wav> [<wav> ...]"));
             }
+            let model = std::env::var("ECHO_HAAS_MODEL")
+                .unwrap_or_else(|_| rust_asr::haas::HAAS_MODEL_ID.to_string());
             let home = std::env::var("HOME").unwrap_or_default();
             let hub = format!("{home}/Library/Caches/io.qluto.echo/huggingface/hub");
             let t = std::time::Instant::now();
-            let eng = rust_asr::HaasEngine::load(std::path::Path::new(&hub))?;
+            let eng = rust_asr::HaasEngine::load(std::path::Path::new(&hub), &model)?;
             println!("haas loaded in {:?}", t.elapsed());
             eng.warmup()?;
             for wav in &args[2..] {
@@ -163,24 +188,34 @@ fn main() -> Result<()> {
             Ok(())
         }
         "batch" => {
-            // usage: batch <haas|parakeet> <list.txt>
+            // usage: batch <haas|parakeet|haas-dialogue|parakeet-dialogue> <list.txt>
             // Transcribes every wav path listed (one per line) with one model
             // load; prints `<path>\t<text>` per file and the total time.
             let (engine, list) = match (args.get(2), args.get(3)) {
                 (Some(e), Some(l)) => (e.as_str(), l),
-                _ => return Err(anyhow!("usage: batch <haas|parakeet> <list.txt>")),
+                _ => return Err(anyhow!("usage: batch <haas|parakeet|haas-dialogue|parakeet-dialogue> <list.txt>")),
             };
             let home = std::env::var("HOME").unwrap_or_default();
             let hub = format!("{home}/Library/Caches/io.qluto.echo/huggingface/hub");
             let hub = std::path::Path::new(&hub);
             let run: Box<dyn Fn(&[f32]) -> Result<String>> = match engine {
-                "haas" => {
-                    let e = rust_asr::HaasEngine::load(hub)?;
+                "haas" | "haas-dialogue" => {
+                    let model = if engine == "haas" {
+                        rust_asr::haas::HAAS_MODEL_ID
+                    } else {
+                        rust_asr::nemo::HAAS_JA_DIALOGUE.id
+                    };
+                    let e = rust_asr::HaasEngine::load(hub, model)?;
                     e.warmup()?;
                     Box::new(move |s| Ok(e.transcribe_samples(s, "ja")?.text))
                 }
-                "parakeet" => {
-                    let e = rust_asr::ParakeetEngine::load(hub)?;
+                "parakeet" | "parakeet-dialogue" => {
+                    let model = if engine == "parakeet" {
+                        rust_asr::parakeet::PARAKEET_MODEL_ID
+                    } else {
+                        rust_asr::nemo::PARAKEET_JA_DIALOGUE.id
+                    };
+                    let e = rust_asr::ParakeetEngine::load(hub, model)?;
                     e.warmup()?;
                     Box::new(move |s| Ok(e.transcribe_samples(s, "ja")?.text))
                 }
@@ -217,7 +252,10 @@ fn main() -> Result<()> {
             }
             let home = std::env::var("HOME").unwrap_or_default();
             let hub = format!("{home}/Library/Caches/io.qluto.echo/huggingface/hub");
-            let eng = rust_asr::ParakeetEngine::load(std::path::Path::new(&hub))?;
+            let eng = rust_asr::ParakeetEngine::load(
+                std::path::Path::new(&hub),
+                rust_asr::parakeet::PARAKEET_MODEL_ID,
+            )?;
             let samples = rust_asr::read_wav_16k_mono(wav)?;
             let mb = |b: usize| b / (1024 * 1024);
             for i in 0..iters {
@@ -254,7 +292,7 @@ fn main() -> Result<()> {
             };
             report("baseline    ");
             {
-                let pk = rust_asr::ParakeetEngine::load(hubp)?;
+                let pk = rust_asr::ParakeetEngine::load(hubp, rust_asr::parakeet::PARAKEET_MODEL_ID)?;
                 pk.warmup()?;
                 report("parakeet load");
             }
