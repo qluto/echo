@@ -234,6 +234,10 @@ Qwen3-ASR (recommended for accuracy, especially CJK):
 - `mlx-community/Qwen3-ASR-0.6B-8bit` (default)
 - `mlx-community/Qwen3-ASR-1.7B-8bit`
 
+Parakeet / Haas (Japanese; non-gated):
+- `mlx-community/parakeet-tdt_ctc-0.6b-ja`, `mrjnzzz/Haas-ja-v1.0-mlx`
+- `dena-ai/parakeet-tdt_ctc-0.6b-ja-dialogue`, `dena-ai/Haas-ja-v1.0-dialogue` (conversational fine-tunes; `.nemo` converted on first load)
+
 Cohere Transcribe (gated; 14 languages including JA/ZH/KO; strong on clean read-speech):
 - `CohereLabs/cohere-transcribe-03-2026` — requires HF token + license acceptance (see Gated Access below)
 
@@ -274,7 +278,7 @@ This ensures models are removed when the app is uninstalled. The following envir
 
 ### In-Process Rust ASR Engines (`rust-asr/`)
 
-Four ASR models run **fully in Rust in-process** (no Python sidecar) via the
+Four ASR model families run **fully in Rust in-process** (no Python sidecar) via the
 `rust-asr` crate:
 - **Whisper** (the non-gated **default**) → `WhisperEngine`, backed by
   whisper.cpp through `whisper-rs` on Metal. Downloads a ggml model from
@@ -299,6 +303,21 @@ Four ASR models run **fully in Rust in-process** (no Python sidecar) via the
   Parakeet-ja by 1.8 pt CER (published: 3.67 vs 5.50 strict); most of its
   benchmark gain is kanji/kana choice (flex/kana CER ≈ Parakeet's). Check with
   `rust-asr haas-run <wav>...` / `rust-asr batch <haas|parakeet> <list.txt>`.
+- **DeNA dialogue fine-tunes (JA)** → the same two engines:
+  `dena-ai/parakeet-tdt_ctc-0.6b-ja-dialogue` (CC-BY-4.0) and
+  `dena-ai/Haas-ja-v1.0-dialogue` (Apache-2.0), Parakeet-ja / Haas-ja trained
+  further on conversational speech (fillers, backchannels, natural punctuation).
+  They are published only as `.nemo`, so `rust-asr/src/nemo.rs` downloads the
+  pinned commit once, reads the tar → PyTorch zip → `data.pkl` without Python,
+  renames/transposes into the MLX conversions' key layout, streams it to
+  `snapshots/<rev>/model.safetensors` (+ tokenizer files), then deletes the
+  `.nemo`. A model counts as cached only once converted (`is_converted`). The
+  conversion was checked bit-exact against `mlx-community/parakeet-tdt_ctc-0.6b-ja`
+  and `mrjnzzz/Haas-ja-v1.0-mlx` by converting their source `.nemo`s
+  (`rust-asr nemo-convert <haas|parakeet> <in.nemo> <out_dir>`). Run with
+  `rust-asr batch <parakeet-dialogue|haas-dialogue> <list.txt>`. DeNA's
+  Nemotron 3.5 streaming fine-tune is a different (cache-aware streaming)
+  architecture and is not ported.
 - **Cohere Transcribe** (gated, opt-in) → `CohereEngine`, a full-Rust MLX port
   (`mlx-rs` / Apple MLX). Gated checkpoint fetched via `hf-hub` with the HF token.
 

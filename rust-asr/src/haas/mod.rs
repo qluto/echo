@@ -6,6 +6,8 @@
 //! non-gated. Weights come from the unofficial MLX conversion
 //! `mrjnzzz/Haas-ja-v1.0-mlx` (the checkpoint's bf16 tensors, rearranged for
 //! MLX), pinned to a commit; they run in f32 here like the other encoders.
+//! DeNA's dialogue fine-tune (`dena-ai/Haas-ja-v1.0-dialogue`) has the same
+//! architecture; it is converted from its `.nemo` on first load (`nemo.rs`).
 //!
 //! The model was trained on utterances of up to 30 s and its attention spans
 //! the whole input, so longer audio is cut at quiet points first (as the
@@ -50,8 +52,13 @@ pub struct HaasEngine {
 }
 
 impl HaasEngine {
-    /// Download (if needed) the pinned model into `hub_cache_dir` and load it.
-    pub fn load(hub_cache_dir: &Path) -> Result<Self> {
+    /// Download (if needed) `model` into `hub_cache_dir` and load it:
+    /// [`HAAS_MODEL_ID`] at its pinned commit, or DeNA's dialogue fine-tune.
+    pub fn load(hub_cache_dir: &Path, model: &str) -> Result<Self> {
+        if let Some(nemo) = crate::nemo::model(model) {
+            let files = nemo.ensure(hub_cache_dir)?;
+            return Self::from_files(&files.tokenizer_model, &files.safetensors);
+        }
         use hf_hub::api::sync::ApiBuilder;
         use hf_hub::{Repo, RepoType};
         let api = ApiBuilder::new()
@@ -71,7 +78,11 @@ impl HaasEngine {
         let safetensors = repo
             .get("model.safetensors")
             .map_err(|e| anyhow!("fetch model.safetensors: {e}"))?;
-        let tokenizer = SentencePiece::load(&tokenizer_path)?;
+        Self::from_files(&tokenizer_path, &safetensors)
+    }
+
+    fn from_files(tokenizer_path: &Path, safetensors: &Path) -> Result<Self> {
+        let tokenizer = SentencePiece::load(tokenizer_path)?;
 
         let _gpu = crate::gpu::lock();
         let weights = Weights::load(safetensors.to_str().ok_or_else(|| anyhow!("bad path"))?)?;
@@ -96,7 +107,7 @@ impl HaasEngine {
         for (start, end) in split_at_quiet_points(samples) {
             // Each chunk's text is trimmed and joined with nothing between, as
             // the official long-form transcription does.
-            text.push_str(&self.transcribe_chunk(&samples[start..end])?);
+            text.push_str(self.transcribe_chunk(&samples[start..end])?.trim());
         }
         Ok(Transcription {
             text,

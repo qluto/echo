@@ -2,6 +2,9 @@
 //!
 //! Japanese-specialized ASR: FastConformer encoder + TDT transducer decoder.
 //! Non-gated (CC-BY-4.0). Weights are f32 in the mlx-community conversion.
+//! DeNA's dialogue fine-tune (`dena-ai/parakeet-tdt_ctc-0.6b-ja-dialogue`)
+//! has the same architecture and vocabulary; it is converted from its `.nemo`
+//! on first load (see `nemo.rs`).
 
 pub mod audio;
 pub mod decoder;
@@ -30,8 +33,14 @@ pub struct ParakeetEngine {
 }
 
 impl ParakeetEngine {
-    /// Download (if needed) the model into `hub_cache_dir` and load it.
-    pub fn load(hub_cache_dir: &Path) -> Result<Self> {
+    /// Download (if needed) `model` into `hub_cache_dir` and load it:
+    /// [`PARAKEET_MODEL_ID`] or DeNA's dialogue fine-tune.
+    pub fn load(hub_cache_dir: &Path, model: &str) -> Result<Self> {
+        if let Some(nemo) = crate::nemo::model(model) {
+            let files = nemo.ensure(hub_cache_dir)?;
+            let vocab = crate::nemo::spm_vocab(&files.tokenizer_vocab)?;
+            return Self::from_files(&files.safetensors, vocab);
+        }
         use hf_hub::api::sync::ApiBuilder;
         let api = ApiBuilder::new()
             .with_cache_dir(hub_cache_dir.to_path_buf())
@@ -50,6 +59,10 @@ impl ParakeetEngine {
             .map_err(|e| anyhow!("fetch model.safetensors: {e}"))?;
 
         let vocab = load_vocabulary(&config_path)?;
+        Self::from_files(&safetensors, vocab)
+    }
+
+    fn from_files(safetensors: &Path, vocab: Vec<String>) -> Result<Self> {
         // Downloaded; building the model needs the GPU.
         let _gpu = crate::gpu::lock();
         let weights = Weights::load(safetensors.to_str().ok_or_else(|| anyhow!("bad path"))?)?;

@@ -32,7 +32,7 @@ fn post_processor_loaded_on_one_thread_runs_on_others() {
 #[test]
 #[ignore]
 fn parakeet_loaded_on_one_thread_runs_on_others() {
-    let mut engine = thread::spawn(|| rust_asr::ParakeetEngine::load(&hub()).unwrap()).join().unwrap();
+    let mut engine = thread::spawn(|| rust_asr::ParakeetEngine::load(&hub(), rust_asr::parakeet::PARAKEET_MODEL_ID).unwrap()).join().unwrap();
     for _ in 0..2 {
         engine = thread::spawn(move || {
             let samples: Vec<f32> = (0..16000).map(|i| (i as f32 * 0.05).sin() * 0.1).collect();
@@ -61,7 +61,7 @@ fn asr_runs_during_llm_generation() {
     rust_asr::set_cache_limit(512 * 1024 * 1024);
     let llm = std::env::var("ECHO_TEST_LLM").unwrap_or_else(|_| "mlx-community/gemma-4-e4b-it-4bit".into());
     let pp = std::sync::Arc::new(rust_asr::PostProcessor::load(&hub(), &llm).unwrap());
-    let parakeet = rust_asr::ParakeetEngine::load(&hub()).unwrap();
+    let parakeet = rust_asr::ParakeetEngine::load(&hub(), rust_asr::parakeet::PARAKEET_MODEL_ID).unwrap();
     let whisper = rust_asr::WhisperEngine::load(&hub(), "mlx-community/whisper-large-v3-turbo").unwrap();
     let audio = speech();
     let (active, _) = rust_asr::mlx_memory();

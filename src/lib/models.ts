@@ -21,6 +21,10 @@ export const MODEL_SIZES: Record<string, string> = {
   // Haas-ja (Third Intelligence; Parakeet-TDT with a KDA prediction network;
   // unofficial MLX conversion, non-gated)
   "mrjnzzz/Haas-ja-v1.0-mlx": "0.6B",
+  // DeNA's fine-tunes of the two above on conversational speech (official
+  // .nemo checkpoints, converted for MLX on first load; non-gated)
+  "dena-ai/parakeet-tdt_ctc-0.6b-ja-dialogue": "0.6B",
+  "dena-ai/Haas-ja-v1.0-dialogue": "0.6B",
   // Cohere Transcribe (gated; BF16 ~4GB)
   "CohereLabs/cohere-transcribe-03-2026": "2B",
 };
@@ -34,6 +38,8 @@ export const MODEL_ORDER = [
   "mlx-community/whisper-tiny",
   "mlx-community/parakeet-tdt_ctc-0.6b-ja",
   "mrjnzzz/Haas-ja-v1.0-mlx",
+  "dena-ai/parakeet-tdt_ctc-0.6b-ja-dialogue",
+  "dena-ai/Haas-ja-v1.0-dialogue",
   "CohereLabs/cohere-transcribe-03-2026",
 ];
 
@@ -73,12 +79,14 @@ export const getModelDisplayName = (name: string): string => {
     return "Cohere Transcribe 2B";
   }
 
+  const dialogue = isDialogueModel(name);
+
   if (modelPart.toLowerCase().includes("parakeet")) {
-    return "Parakeet TDT (JA) 0.6B";
+    return dialogue ? "Parakeet TDT (JA, dialogue)" : "Parakeet TDT (JA) 0.6B";
   }
 
   if (modelPart.toLowerCase().includes("haas-ja")) {
-    return "Haas (JA) 0.6B";
+    return dialogue ? "Haas (JA, dialogue)" : "Haas (JA) 0.6B";
   }
 
   return modelPart
@@ -92,11 +100,15 @@ export const getModelSize = (name: string): string => {
   return MODEL_SIZES[name] || "unknown";
 };
 
+/// DeNA's fine-tunes for conversational speech (meetings, calls).
+const isDialogueModel = (name: string): boolean => name.endsWith("-dialogue");
+
 export const getModelFamily = (name: string): string => {
   if (name.includes("Qwen3-ASR")) return "Qwen3";
   if (name.toLowerCase().includes("cohere-transcribe")) return "Cohere";
-  if (name.toLowerCase().includes("parakeet")) return "Parakeet";
-  if (name.toLowerCase().includes("haas-ja")) return "Haas";
+  const dialogue = isDialogueModel(name) ? " Dialogue" : "";
+  if (name.toLowerCase().includes("parakeet")) return `Parakeet${dialogue}`;
+  if (name.toLowerCase().includes("haas-ja")) return `Haas${dialogue}`;
   if (name.includes("whisper")) return "Whisper";
   return "Unknown";
 };
