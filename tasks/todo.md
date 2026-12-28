@@ -172,3 +172,9 @@ Meeting standby replaces always-on; meetings cover voice memos (both land in the
 - Synthetic in-person conversation (`say`, talk from 20 s): 1 min → 80 s, 2 min → 140 s, 3 min → 200 s, all recorded from 10 s;
   45 s of talk with the 1-min setting → no meeting
 - `sounds_load_and_play` failed on main too (NSSound play returns NO with no usable audio output) → now checks decoding only
+
+# 会議モード 書き起こし中のプロファイル (2026-12-28)
+- [x] 測定用ハーネス `scripts/meeting-profile/`（製品の `live.rs` を取り込む。製品コードは未変更）
+- [x] 区切り方の比較（Haas / Parakeet / Whisper）、電力・CPU・GPU・メモリ、会議ウィンドウ、実録音での確認（集計値のみ）
+- [x] 報告書 `docs/meeting-transcribe-profile.md`
+- [ ] 提案の採否（1: 適応しきい値、2: エコー保留の条件、3: レベルメーター を先に推奨）
