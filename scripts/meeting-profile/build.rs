@@ -1,6 +1,7 @@
 //! Generates the product code under measurement from ../../src-tauri/src, so the
-//! harness runs what the app runs. The only edits: chunk constants become
-//! runtime-tunable (crate::cfg) and a chunk reports when it was cut. Every edit
+//! harness runs what the app runs. The only edits: chunk constants, the pause
+//! threshold and the echo hold become runtime-tunable (crate::cfg; the defaults
+//! are the product's) and a chunk reports when it was cut. Every edit
 //! is asserted, so a change in the product source fails the build.
 use std::{env, fs, path::PathBuf};
 
@@ -33,15 +34,16 @@ fn main() {
         swap(&mut live, &format!("const {name}: usize = {default};"), "");
         live = live.replace(name, &format!("crate::cfg::{}()", name.to_lowercase()));
     }
-    // Prototype: a pause threshold that follows the noise floor (cfg::pause_threshold; off by default).
-    swap(&mut live, "fn ends_in_pause(&self) -> bool {", "fn ends_in_pause(&mut self) -> bool {");
-    swap(&mut live, "let threshold = speech - PAUSE_DROP_DB;", "let floor = percentile(self.recent_db.make_contiguous(), 0.1);\n        let threshold = crate::cfg::pause_threshold(speech, floor, PAUSE_DROP_DB);");
-    // Prototype: publish mic lines without waiting for the echo check (cfg::hold; on by default).
-    swap(&mut live, "Source::Me if chunk.others_active => held.push(line),", "Source::Me if chunk.others_active && crate::cfg::hold() => held.push(line),");
-    swap(&mut live, "    others_active: bool,\n}", "    others_active: bool,\n    /// Stream position (samples) when the cut was made.\n    pub cut_at: usize,\n}");
+    // adapt=0: the pause threshold before it followed the noise floor.
+    swap(&mut live, "let threshold = pause_threshold(speech, self.noise_floor());", "let threshold = if crate::cfg::adapt() { pause_threshold(speech, self.noise_floor()) } else { speech - PAUSE_DROP_DB };");
+    // hold=1: every mic line said while the other side is audible waits for the echo check, as before
+    // EchoDetector; hold=0: none does.
+    swap(&mut live, "chunk.may_echo = echo.may_echo(chunk.start / VAD_FRAME_SIZE, &chunk.samples);",
+        "let from = chunk.start / VAD_FRAME_SIZE;\n            chunk.may_echo = match crate::cfg::hold() { Some(hold) => hold && echo.others_active(from, from + chunk.samples.len() / VAD_FRAME_SIZE), None => echo.may_echo(from, &chunk.samples) };");
+    swap(&mut live, "    may_echo: bool,\n}", "    may_echo: bool,\n    /// Stream position (samples) when the cut was made.\n    pub cut_at: usize,\n}");
     swap(&mut live, "let rest = self.buf.split_off(at);", "let cut_at = self.start + self.buf.len();\n        let rest = self.buf.split_off(at);");
-    swap(&mut live, "prominent, others_active: false };", "prominent, others_active: false, cut_at };");
-    live.push_str("\nimpl Chunk { pub fn meta(&self) -> (Source, usize, usize, usize, bool, bool, bool) { (self.source, self.start, self.samples.len(), self.cut_at, self.silent, self.prominent, self.others_active) } }\n");
+    swap(&mut live, "prominent, may_echo: false };", "prominent, may_echo: false, cut_at };");
+    live.push_str("\nimpl Chunk { pub fn meta(&self) -> (Source, usize, usize, usize, bool, bool, bool) { (self.source, self.start, self.samples.len(), self.cut_at, self.silent, self.prominent, self.may_echo) } }\n");
     fs::write(out.join("live.rs"), live).unwrap();
 
     let memo = read("memo.rs");

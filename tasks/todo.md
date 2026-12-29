@@ -177,4 +177,11 @@ Meeting standby replaces always-on; meetings cover voice memos (both land in the
 - [x] 測定用ハーネス `scripts/meeting-profile/`（製品の `live.rs` を取り込む。製品コードは未変更）
 - [x] 区切り方の比較（Haas / Parakeet / Whisper）、電力・CPU・GPU・メモリ、会議ウィンドウ、実録音での確認（集計値のみ）
 - [x] 報告書 `docs/meeting-transcribe-profile.md`
-- [ ] 提案の採否（1: 適応しきい値、2: エコー保留の条件、3: レベルメーター を先に推奨）
+- [x] 提案の採否 → 1〜3 を採用（bf16・チャンク長・下書き表示は対象外）
+
+# 会議モード 書き起こしの改善 1〜3 (2026-12-29)
+- [x] 1: 間のしきい値を雑音床に追従（`pause_threshold`）+ テスト
+- [x] 2: マイクがスピーカーの音を拾っているときだけ保留（`EchoDetector`）+ テスト
+- [x] 3: レベルメーターを transform に（遷移なし）
+- [x] 既存テスト・ビルド、同じ方法で前後を再測定、報告書に追記
+- [ ] 手での確認（報告書「手で確認が必要なこと」）

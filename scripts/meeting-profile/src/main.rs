@@ -2,7 +2,8 @@
 //!
 //!   meeting-profile replay <dir> [mic=me.wav] [engine=haas|parakeet|whisper|proto:<spec>]
 //!                   [min=4] [max=15] [pause=0.5] [speed=1|0] [seconds=N] [out=run.jsonl]
-//!                   [solo=1] prototypes: [adapt=40] [hold=0] [draft=2]
+//!                   [solo=1] [echo=-12 echo_ms=60] [draft=2]
+//!                   before the changes: adapt=0 hold=1 (hold=0: never wait for the echo check)
 //!   meeting-profile bench  <wav> [engine=…] [lens=2,4,8,15,30] [seconds=90] [gap=0]
 //!   meeting-profile resample
 //!
@@ -33,15 +34,12 @@ mod cfg {
     pub fn min_chunk_samples() -> usize { MIN.load(Relaxed) }
     pub fn max_chunk_samples() -> usize { MAX.load(Relaxed) }
     pub fn pause_frames() -> usize { PAUSE.load(Relaxed) }
-    static ADAPT: AtomicUsize = AtomicUsize::new(0);
-    static HOLD: AtomicUsize = AtomicUsize::new(1);
-    /// Product: `speech - drop`. Adaptive: never below `adapt` % of the way from the noise floor up to speech.
-    pub fn pause_threshold(speech: f32, floor: f32, drop: f32) -> f32 {
-        let a = ADAPT.load(Relaxed) as f32 / 100.0;
-        if a == 0.0 || speech - floor < 8.0 { speech - drop } else { (speech - drop).max(floor + a * (speech - floor)) }
-    }
-    pub fn hold() -> bool { HOLD.load(Relaxed) == 1 }
-    pub fn set_proto(adapt: f64, hold: f64) { ADAPT.store(adapt as usize, Relaxed); HOLD.store(hold as usize, Relaxed); }
+    static ADAPT: AtomicUsize = AtomicUsize::new(1);
+    /// 0 never, 1 whenever the other side is audible, 2 the product's EchoDetector.
+    static HOLD: AtomicUsize = AtomicUsize::new(2);
+    pub fn adapt() -> bool { ADAPT.load(Relaxed) == 1 }
+    pub fn hold() -> Option<bool> { match HOLD.load(Relaxed) { 0 => Some(false), 1 => Some(true), _ => None } }
+    pub fn set_changes(adapt: f64, hold: f64) { ADAPT.store(adapt as usize, Relaxed); HOLD.store(hold as usize, Relaxed); }
     pub fn set(min: f64, max: f64, pause: f64) {
         MIN.store(crate::live::samples(min), Relaxed);
         MAX.store(crate::live::samples(max), Relaxed);
@@ -131,7 +129,7 @@ fn replay(dir: &Path, o: &HashMap<String, String>) -> Result<()> {
     let get = |k: &str, d: &str| o.get(k).cloned().unwrap_or_else(|| d.into());
     let num = |k: &str, d: f64| o.get(k).map_or(d, |v| v.parse().unwrap());
     cfg::set(num("min", 4.0), num("max", 15.0), num("pause", 0.5));
-    cfg::set_proto(num("adapt", 0.0), num("hold", 1.0));
+    cfg::set_changes(num("adapt", 1.0), num("hold", 2.0));
     let speed = num("speed", 1.0);
     let draft = (num("draft", 0.0) * SR) as usize;
     let mut mic = read_wav(&dir.join(get("mic", "me.wav")));
@@ -139,6 +137,11 @@ fn replay(dir: &Path, o: &HashMap<String, String>) -> Result<()> {
     let n = ((num("seconds", 1e9) * SR) as usize).min(mic.len()).min(others.len());
     mic.truncate(n);
     others.truncate(n);
+    if o.contains_key("echo") {
+        // The other side out of the speakers and into the mic, `echo` dB from its level.
+        let (gain, delay) = (10f32.powf(num("echo", 0.0) as f32 / 20.0), (num("echo_ms", 60.0) / 1e3 * SR) as usize);
+        for i in delay..n { mic[i] += others[i - delay] * gain; }
+    }
 
     let engine = Engine::load(&get("engine", "haas"))?;
     let mut gate = gate::Gate::default();
@@ -183,12 +186,12 @@ fn replay(dir: &Path, o: &HashMap<String, String>) -> Result<()> {
     let chunks = std::iter::from_fn(|| {
         let c = chunk_rx.recv().ok()?;
         queued.set(chunk_rx.len());
-        let (src, start, len, cut_at, silent, prominent, others_active) = c.meta();
+        let (src, start, len, cut_at, silent, prominent, may_echo) = c.meta();
         let id = recs.borrow().len();
         recs.borrow_mut().push(json!({
             "chunk": id, "source": src, "start": start as f64 / SR, "len": len as f64 / SR,
             "cut": cut_at as f64 / SR, "got": t0.elapsed().as_secs_f64(), "silent": silent, "prominent": prominent,
-            "others_active": others_active, "queued": queued.get(),
+            "may_echo": may_echo, "queued": queued.get(),
         }));
         Some(c)
     });

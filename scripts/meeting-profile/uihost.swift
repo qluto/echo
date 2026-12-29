@@ -4,6 +4,7 @@
 // Loads dist/meeting.html in a WKWebView the size of the app's window. Tauri's IPC is
 // replaced by a script-message round trip into this process. Prints the pids to sample
 // (host, WebContent, GPU process), then marks, then line-event → painted latencies.
+// SNAP=<file.png>: also save the window's content half-way (slows that run down; don't measure it).
 // The window floats bottom-right without taking focus: WebKit throttles hidden windows.
 import AppKit
 import WebKit
@@ -85,6 +86,14 @@ final class Host: NSObject, NSApplicationDelegate, WKURLSchemeHandler, WKScriptM
         var l = line(i); l["memo_id"] = 1; i += 1
         let j = String(data: try! JSONSerialization.data(withJSONObject: l), encoding: .utf8)!
         self.web.evaluateJavaScript("window.__emit('meeting-line', \(j)); 0")
+      }
+    }
+    if let path = ProcessInfo.processInfo.environment["SNAP"] {
+      DispatchQueue.main.asyncAfter(deadline: .now() + secs / 2) {
+        self.web.takeSnapshot(with: nil) { image, _ in
+          let png = image?.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))?.representation(using: .png, properties: [:])
+          try? png?.write(to: URL(fileURLWithPath: path))
+        }
       }
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + secs) { emit("end"); NSApp.terminate(nil) }
