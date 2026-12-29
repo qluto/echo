@@ -40,9 +40,11 @@ function LevelMeter({ label, level, color }: { label: string; level: number; col
         {label}
       </span>
       <div className="w-14 h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: "var(--border-subtle)" }}>
+        {/* Slid into view rather than resized or animated: this runs 5 times a second for the
+            whole meeting, and either one keeps WebKit laying out and painting in between. */}
         <div
-          className="h-full rounded-full transition-all duration-100"
-          style={{ width: `${Math.min(1, Math.max(0, level)) * 100}%`, backgroundColor: color }}
+          className="h-full rounded-full"
+          style={{ transform: `translateX(${(Math.min(1, Math.max(0, level)) - 1) * 100}%)`, backgroundColor: color }}
         />
       </div>
     </div>
