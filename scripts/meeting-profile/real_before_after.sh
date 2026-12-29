@@ -6,5 +6,5 @@ cd ${0:a:h}
 for f in $@; do
   r() { $bin replay / mic=$f solo=1 seconds=900 speed=0 $@ 2>/dev/null }
   uv run --no-project --with rapidfuzz --with pykakasi --with numpy python real.py \
-    <(r min=8 max=28 adapt=0 hold=1) <(r adapt=0 hold=1) <(r) | tail -3 | cut -d'|' -f2-
+    <(r min=8 max=28 adapt=0 hold=1 long=99 recent=0) <(r adapt=0 hold=1 long=99 recent=0) <(r) | tail -3 | cut -d'|' -f2-
 done

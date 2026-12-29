@@ -89,3 +89,250 @@ ui-500-running-0-0-dist-before | 1.1 31 | 2.6 80 | 1.3 34 | 5.0 145 | 12.8 | 69 
 ui-500-running-0-0-dist-after | 0.4 10 | 1.5 38 | 0.3 8 | 2.2 56 | 2.3 | 64 | -
 ui-500-running-0-0-dist-before | 1.5 34 | 3.2 79 | 1.7 36 | 6.4 148 | 13.5 | 70 | -
 ui-500-running-0-0-dist-after | 0.4 10 | 1.2 31 | 0.3 7 | 2.0 48 | 2.1 | 64 | -
+
+# ---- After fixing the regressions in noise and echo, 2026-12-29 (before_after.sh, held_out.sh, real_robust.sh, real_before_after.sh)
+# before: adapt=0 hold=1 long=99 recent=0, after: the product. Replays at speed=0: don't read ASR time off these.
+
+## haas (before_after.py)
+run | forced% | CER% me / others / all | speech->screen p50 / p90 s | me p50 / p90 | me end p50 / p90 | mic lines waiting% mean s | chunks held / mic chunks | leaked
+haas-before-quiet | 33 | 0.8 / 0.4 / 0.6 | 6.0 / 12.3 | 6.9 / 12.7 | 4.9 / 14.2 | 50 2.8 | 12 / 25 | 0
+haas-after-quiet | 24 | 1.4 / 0.4 / 0.8 | 5.0 / 11.7 | 4.9 / 11.6 | 0.6 / 10.9 | 16 0.7 | 4 / 27 | 0
+haas-echo6-before-quiet | 30 | 26.1 / 0.4 / 11.4 | 5.5 / 12.0 | 6.0 / 12.1 | 0.7 / 2.2 | 12 0.7 | 24 / 39 | 1
+haas-echo6-after-quiet | 20 | 5.0 / 0.4 / 2.4 | 5.0 / 11.7 | 4.9 / 11.4 | 0.7 / 0.7 | 0 0.0 | 28 / 48 | 1
+haas-echo12-before-quiet | 29 | 16.3 / 0.4 / 7.3 | 5.3 / 12.0 | 5.6 / 12.0 | 0.6 / 0.7 | 6 0.6 | 27 / 43 | 0
+haas-echo12-after-quiet | 22 | 1.0 / 0.4 / 0.7 | 5.0 / 11.8 | 4.9 / 11.8 | 0.6 / 1.2 | 0 0.0 | 31 / 53 | 0
+haas-echo20-before-quiet | 37 | 28.3 / 0.4 / 12.4 | 5.8 / 12.1 | 6.9 / 12.3 | 0.6 / 5.8 | 20 1.1 | 23 / 35 | 2
+haas-echo20-after-quiet | 20 | 3.2 / 0.4 / 1.6 | 5.0 / 11.7 | 4.9 / 11.4 | 0.6 / 0.7 | 5 0.0 | 27 / 47 | 2
+haas-echo30-before-quiet | 43 | 28.9 / 0.4 / 12.6 | 5.8 / 12.1 | 6.7 / 12.3 | 0.7 / 6.1 | 24 1.3 | 23 / 36 | 2
+haas-echo30-after-quiet | 25 | 1.2 / 0.4 / 0.7 | 4.9 / 11.6 | 4.8 / 11.3 | 0.7 / 1.0 | 0 0.0 | 28 / 53 | 0
+haas-before-snr20 | 33 | 3.8 / 0.4 / 1.8 | 7.6 / 14.7 | 11.0 / 17.3 | 8.4 / 16.5 | 79 5.2 | 20 / 25 | 0
+haas-after-snr20 | 18 | 1.0 / 0.5 / 0.7 | 4.9 / 11.4 | 4.8 / 11.4 | 0.7 / 10.9 | 12 0.8 | 3 / 25 | 1
+haas-echo6-before-snr20 | 58 | 26.4 / 0.4 / 11.5 | 7.9 / 14.3 | 11.6 / 16.6 | 8.4 / 10.1 | 53 3.6 | 29 / 37 | 0
+haas-echo6-after-snr20 | 13 | 3.5 / 0.5 / 1.8 | 4.9 / 11.4 | 4.9 / 11.4 | 0.7 / 0.8 | 5 0.0 | 28 / 47 | 2
+haas-echo12-before-snr20 | 52 | 24.7 / 0.4 / 10.8 | 7.1 / 14.5 | 10.6 / 18.3 | 7.8 / 10.2 | 64 4.3 | 28 / 33 | 0
+haas-echo12-after-snr20 | 16 | 3.5 / 0.5 / 1.8 | 4.9 / 11.3 | 4.8 / 11.3 | 0.7 / 1.7 | 0 0.0 | 29 / 51 | 1
+haas-echo20-before-snr20 | 46 | 32.1 / 0.4 / 14.0 | 7.4 / 14.0 | 10.2 / 16.1 | 5.8 / 9.2 | 69 4.3 | 27 / 32 | 1
+haas-echo20-after-snr20 | 28 | 7.9 / 0.5 / 3.7 | 4.9 / 11.4 | 4.9 / 11.6 | 0.7 / 4.8 | 9 1.0 | 26 / 48 | 3
+haas-echo30-before-snr20 | 32 | 12.0 / 0.4 / 5.3 | 7.6 / 14.3 | 10.4 / 16.7 | 8.3 / 14.6 | 83 4.8 | 20 / 24 | 0
+haas-echo30-after-snr20 | 18 | 5.8 / 0.5 / 2.8 | 4.9 / 11.4 | 4.8 / 11.4 | 0.7 / 10.0 | 12 0.5 | 3 / 24 | 1
+haas-before-snr15 | 76 | 4.2 / 1.2 / 2.4 | 10.6 / 18.8 | 15.1 / 22.4 | 13.1 / 20.9 | 100 6.8 | 25 / 25 | 0
+haas-after-snr15 | 24 | 1.4 / 0.7 / 1.0 | 5.2 / 11.8 | 5.2 / 11.8 | 0.6 / 10.9 | 11 0.7 | 3 / 28 | 1
+haas-echo6-before-snr15 | 80 | 29.4 / 1.2 / 13.3 | 9.8 / 17.3 | 14.3 / 20.2 | 9.5 / 15.2 | 100 6.3 | 34 / 34 | 0
+haas-echo6-after-snr15 | 22 | 4.2 / 0.7 / 2.2 | 5.3 / 11.8 | 5.4 / 11.7 | 0.7 / 1.8 | 0 0.0 | 32 / 54 | 1
+haas-echo12-before-snr15 | 80 | 26.4 / 1.2 / 12.0 | 9.9 / 17.7 | 14.7 / 22.7 | 9.9 / 20.9 | 100 6.1 | 36 / 36 | 2
+haas-echo12-after-snr15 | 23 | 7.4 / 0.7 / 3.6 | 5.0 / 11.7 | 4.8 / 11.5 | 0.7 / 3.4 | 0 0.0 | 29 / 55 | 2
+haas-echo20-before-snr15 | 76 | 36.7 / 1.2 / 16.4 | 10.3 / 18.3 | 15.0 / 22.3 | 10.4 / 21.0 | 100 6.4 | 24 / 24 | 0
+haas-echo20-after-snr15 | 21 | 14.6 / 0.7 / 6.7 | 5.0 / 11.8 | 4.8 / 11.6 | 0.6 / 4.4 | 12 0.9 | 5 / 30 | 2
+haas-echo30-before-snr15 | 76 | 3.6 / 1.2 / 2.2 | 10.6 / 18.7 | 15.0 / 22.4 | 11.9 / 20.9 | 100 6.8 | 25 / 25 | 0
+haas-echo30-after-snr15 | 24 | 1.2 / 0.7 / 0.9 | 5.2 / 11.8 | 5.2 / 11.8 | 0.6 / 10.9 | 11 0.7 | 3 / 28 | 1
+haas-before-snr10 | 96 | 4.5 / 0.7 / 2.3 | 12.5 / 20.4 | 17.4 / 23.2 | 14.3 / 17.0 | 100 7.8 | 25 / 25 | 0
+haas-after-snr10 | 20 | 3.7 / 1.5 / 2.4 | 5.6 / 11.9 | 5.5 / 12.4 | 1.0 / 14.1 | 25 1.1 | 7 / 29 | 1
+haas-echo6-before-snr10 | 97 | 27.7 / 0.7 / 12.3 | 12.0 / 19.6 | 17.0 / 22.9 | 13.6 / 14.5 | 100 9.0 | 34 / 34 | 0
+haas-echo6-after-snr10 | 20 | 4.4 / 1.5 / 2.7 | 5.6 / 11.5 | 5.6 / 11.6 | 0.8 / 3.7 | 11 0.5 | 35 / 61 | 3
+haas-echo12-before-snr10 | 97 | 25.9 / 0.7 / 11.5 | 12.2 / 19.6 | 16.9 / 22.7 | 13.9 / 15.2 | 100 7.4 | 36 / 36 | 2
+haas-echo12-after-snr10 | 27 | 14.0 / 1.5 / 6.8 | 5.6 / 11.6 | 5.5 / 11.9 | 1.0 / 2.2 | 16 0.8 | 31 / 53 | 1
+haas-echo20-before-snr10 | 96 | 11.0 / 0.7 / 5.1 | 12.5 / 20.4 | 17.4 / 23.2 | 14.3 / 17.0 | 100 7.3 | 26 / 26 | 0
+haas-echo20-after-snr10 | 20 | 16.0 / 1.5 / 7.7 | 5.6 / 11.9 | 5.5 / 12.5 | 1.2 / 12.5 | 23 1.0 | 8 / 28 | 0
+haas-echo30-before-snr10 | 96 | 4.7 / 0.7 / 2.4 | 12.5 / 20.4 | 17.4 / 23.2 | 14.3 / 17.0 | 100 7.9 | 25 / 25 | 0
+haas-echo30-after-snr10 | 19 | 2.8 / 1.5 / 2.0 | 5.6 / 11.7 | 5.5 / 12.2 | 1.0 / 14.1 | 23 1.0 | 7 / 31 | 1
+
+## parakeet (before_after.py)
+run | forced% | CER% me / others / all | speech->screen p50 / p90 s | me p50 / p90 | me end p50 / p90 | mic lines waiting% mean s | chunks held / mic chunks | leaked
+parakeet-before-quiet | 33 | 7.4 / 4.9 / 6.0 | 6.1 / 12.3 | 7.0 / 12.8 | 5.2 / 14.3 | 48 2.8 | 12 / 25 | 0
+parakeet-after-quiet | 24 | 1.0 / 1.3 / 1.2 | 5.1 / 11.8 | 5.0 / 11.6 | 0.7 / 11.0 | 16 0.7 | 4 / 27 | 1
+parakeet-echo6-before-quiet | 30 | 26.6 / 4.9 / 14.2 | 5.6 / 12.1 | 6.1 / 12.2 | 0.7 / 2.3 | 12 0.7 | 24 / 39 | 1
+parakeet-echo6-after-quiet | 20 | 6.0 / 1.3 / 3.3 | 5.0 / 11.7 | 4.9 / 11.5 | 0.7 / 0.8 | 0 0.0 | 28 / 48 | 1
+parakeet-echo12-before-quiet | 29 | 16.7 / 4.9 / 10.0 | 5.4 / 12.1 | 5.8 / 12.2 | 0.7 / 1.1 | 6 0.6 | 27 / 43 | 0
+parakeet-echo12-after-quiet | 22 | 1.5 / 1.3 / 1.4 | 5.1 / 12.0 | 5.2 / 12.0 | 0.8 / 1.7 | 0 0.0 | 31 / 53 | 0
+parakeet-echo20-before-quiet | 37 | 27.9 / 4.9 / 14.8 | 5.9 / 12.1 | 7.0 / 12.4 | 0.7 / 10.3 | 25 1.3 | 23 / 35 | 2
+parakeet-echo20-after-quiet | 20 | 3.5 / 1.3 / 2.2 | 5.0 / 11.7 | 4.9 / 11.5 | 0.7 / 0.8 | 0 0.0 | 27 / 47 | 1
+parakeet-echo30-before-quiet | 43 | 28.7 / 4.9 / 15.1 | 5.9 / 12.2 | 6.8 / 12.3 | 0.8 / 6.1 | 24 1.2 | 23 / 36 | 2
+parakeet-echo30-after-quiet | 25 | 1.3 / 1.3 / 1.3 | 5.0 / 11.7 | 4.9 / 11.4 | 0.7 / 1.6 | 0 0.0 | 28 / 53 | 1
+parakeet-before-snr20 | 33 | 8.8 / 5.4 / 6.9 | 7.7 / 14.7 | 11.1 / 17.4 | 8.5 / 16.5 | 79 5.2 | 20 / 25 | 0
+parakeet-after-snr20 | 18 | 2.2 / 3.2 / 2.8 | 5.0 / 11.4 | 4.9 / 11.5 | 0.7 / 11.0 | 12 0.8 | 3 / 25 | 1
+parakeet-echo6-before-snr20 | 58 | 27.1 / 5.4 / 14.8 | 8.0 / 14.3 | 11.6 / 16.6 | 8.4 / 10.1 | 56 3.6 | 29 / 37 | 1
+parakeet-echo6-after-snr20 | 13 | 3.8 / 3.2 / 3.4 | 5.0 / 11.5 | 5.0 / 11.5 | 0.7 / 0.9 | 0 0.0 | 28 / 47 | 1
+parakeet-echo12-before-snr20 | 52 | 21.3 / 5.4 / 12.2 | 7.3 / 14.6 | 11.0 / 18.6 | 8.2 / 11.2 | 62 4.4 | 28 / 33 | 0
+parakeet-echo12-after-snr20 | 16 | 3.7 / 3.2 / 3.4 | 4.9 / 11.4 | 4.8 / 11.3 | 0.7 / 1.7 | 0 0.0 | 29 / 51 | 1
+parakeet-echo20-before-snr20 | 46 | 23.0 / 5.4 / 13.0 | 7.4 / 14.2 | 10.6 / 16.4 | 7.9 / 9.2 | 64 4.3 | 27 / 32 | 0
+parakeet-echo20-after-snr20 | 28 | 3.6 / 3.2 / 3.4 | 5.0 / 11.4 | 4.9 / 11.4 | 0.7 / 0.8 | 0 0.0 | 26 / 48 | 2
+parakeet-echo30-before-snr20 | 32 | 21.7 / 5.4 / 12.4 | 7.7 / 14.4 | 10.6 / 16.9 | 8.4 / 14.8 | 82 5.0 | 20 / 24 | 0
+parakeet-echo30-after-snr20 | 18 | 13.1 / 3.2 / 7.5 | 5.0 / 11.4 | 4.9 / 11.4 | 0.7 / 10.1 | 12 0.5 | 3 / 24 | 1
+parakeet-before-snr15 | 76 | 6.3 / 4.4 / 5.2 | 10.6 / 18.8 | 15.1 / 22.5 | 13.0 / 20.9 | 100 6.8 | 25 / 25 | 0
+parakeet-after-snr15 | 24 | 2.3 / 2.2 / 2.2 | 5.2 / 11.8 | 5.3 / 11.8 | 0.7 / 10.9 | 11 0.7 | 3 / 28 | 1
+parakeet-echo6-before-snr15 | 80 | 26.2 / 4.4 / 13.8 | 9.7 / 17.1 | 14.1 / 20.4 | 9.1 / 12.2 | 100 5.9 | 34 / 34 | 0
+parakeet-echo6-after-snr15 | 22 | 8.6 / 2.2 / 4.9 | 5.3 / 11.8 | 5.5 / 11.7 | 0.7 / 1.9 | 5 0.7 | 32 / 54 | 2
+parakeet-echo12-before-snr15 | 80 | 32.9 / 4.4 / 16.6 | 10.1 / 17.7 | 14.6 / 22.5 | 10.4 / 20.0 | 100 5.9 | 36 / 36 | 2
+parakeet-echo12-after-snr15 | 23 | 13.2 / 2.2 / 6.9 | 5.1 / 11.7 | 4.9 / 11.6 | 0.9 / 3.5 | 4 0.0 | 29 / 55 | 1
+parakeet-echo20-before-snr15 | 76 | 39.4 / 4.4 / 19.4 | 10.4 / 18.4 | 15.1 / 22.4 | 10.9 / 21.0 | 100 6.6 | 24 / 24 | 1
+parakeet-echo20-after-snr15 | 21 | 10.2 / 2.2 / 5.6 | 5.1 / 11.8 | 4.9 / 11.6 | 0.7 / 1.4 | 8 0.4 | 5 / 30 | 2
+parakeet-echo30-before-snr15 | 76 | 6.3 / 4.4 / 5.2 | 10.6 / 18.7 | 15.1 / 22.5 | 11.9 / 20.9 | 100 6.8 | 25 / 25 | 0
+parakeet-echo30-after-snr15 | 24 | 2.3 / 2.2 / 2.2 | 5.2 / 11.8 | 5.3 / 11.8 | 0.7 / 10.9 | 11 0.7 | 3 / 28 | 1
+parakeet-before-snr10 | 96 | 5.5 / 2.8 / 3.9 | 12.6 / 20.4 | 17.4 / 23.2 | 14.3 / 17.1 | 100 7.8 | 25 / 25 | 0
+parakeet-after-snr10 | 20 | 5.4 / 1.2 / 3.0 | 5.6 / 11.9 | 5.5 / 12.5 | 1.0 / 14.1 | 25 1.1 | 7 / 29 | 1
+parakeet-echo6-before-snr10 | 97 | 31.8 / 2.8 / 15.2 | 12.0 / 19.9 | 17.1 / 23.1 | 13.6 / 14.6 | 100 9.0 | 34 / 34 | 1
+parakeet-echo6-after-snr10 | 20 | 5.7 / 1.2 / 3.1 | 5.6 / 11.5 | 5.6 / 11.6 | 0.8 / 3.7 | 7 0.4 | 35 / 61 | 3
+parakeet-echo12-before-snr10 | 97 | 29.4 / 2.8 / 14.2 | 12.3 / 19.8 | 17.0 / 23.0 | 14.0 / 19.7 | 100 7.4 | 36 / 36 | 2
+parakeet-echo12-after-snr10 | 27 | 14.4 / 1.2 / 6.8 | 5.6 / 11.7 | 5.5 / 11.9 | 0.9 / 1.8 | 16 1.0 | 31 / 53 | 1
+parakeet-echo20-before-snr10 | 96 | 30.7 / 2.8 / 14.8 | 12.6 / 20.4 | 17.4 / 23.2 | 14.0 / 16.2 | 100 7.2 | 26 / 26 | 1
+parakeet-echo20-after-snr10 | 20 | 32.0 / 1.2 / 14.4 | 5.6 / 11.9 | 5.6 / 12.5 | 1.3 / 14.1 | 29 1.1 | 8 / 28 | 0
+parakeet-echo30-before-snr10 | 96 | 6.4 / 2.8 / 4.3 | 12.6 / 20.4 | 17.4 / 23.2 | 14.3 / 17.1 | 100 7.9 | 25 / 25 | 0
+parakeet-echo30-after-snr10 | 19 | 4.9 / 1.2 / 2.8 | 5.5 / 11.7 | 5.4 / 12.2 | 1.0 / 14.1 | 23 1.0 | 7 / 31 | 1
+
+## Held-out meetings (h-*, f-*: held_out.sh) and other seeds; CER% me / others / all. none: no echo, wav: with me_echo.wav
+haas none f-fan12                  before   0.1  0.7  0.4 | final   0.4  1.5  1.0
+haas none f-pink12                 before   4.0  1.4  2.5 | final   2.3  1.2  1.7
+haas none f-pink15                 before   0.7  1.9  1.3 | final   0.9  1.7  1.3
+haas none f-quiet                  before   0.3  0.4  0.4 | final   1.0  0.3  0.6
+haas none f-swell10                before   0.6  1.0  0.8 | final   1.0  1.5  1.3
+haas none f-swell15                before   3.3  0.9  1.9 | final   1.0  0.9  1.0
+haas none h-fan15                  before   0.9  0.7  0.8 | final   1.0  1.2  1.1
+haas none h-pink10                 before   1.9  1.4  1.6 | final   1.6  2.5  2.0
+haas none h-pink10b                before   2.4  1.7  2.0 | final   1.6  3.0  2.3
+haas none h-quiet                  before   0.4  0.4  0.4 | final   1.1  0.3  0.7
+haas none h-swell12                before   1.1  1.2  1.2 | final   1.1  1.7  1.4
+haas none h-swell20                before   0.6  1.4  1.0 | final   0.9  0.6  0.7
+haas wav f-fan12                   before  35.9  0.7 18.0 | final  11.0  1.5  6.2
+haas wav f-pink12                  before  34.2  1.4 15.5 | final  14.4  1.2  6.8
+haas wav f-pink15                  before  27.2  1.9 14.4 | final   6.4  1.7  4.0
+haas wav f-quiet                   before  31.8  0.4 15.8 | final   1.7  0.3  1.0
+haas wav f-swell10                 before  44.7  1.0 22.5 | final  26.4  1.5 13.7
+haas wav f-swell15                 before  26.4  0.9 11.8 | final  11.5  0.9  5.5
+haas wav h-fan15                   before  37.0  0.7 18.6 | final   7.8  1.2  4.5
+haas wav h-pink10                  before  49.1  1.4 24.9 | final  18.8  2.5 10.5
+haas wav h-pink10b                 before  35.3  1.7 18.2 | final   8.0  3.0  5.5
+haas wav h-quiet                   before  24.2  0.4 12.1 | final   1.7  0.3  1.0
+haas wav h-swell12                 before  24.9  1.2 12.9 | final  17.4  1.7  9.4
+haas wav h-swell20                 before  29.1  1.4 15.0 | final  15.2  0.6  7.8
+parakeet none f-fan12              before   1.0  2.2  1.6 | final   1.6  1.5  1.5
+parakeet none f-pink12             before   4.3  5.7  5.1 | final   1.3  3.3  2.4
+parakeet none f-pink15             before   1.1  1.8  1.5 | final   1.4  1.9  1.7
+parakeet none f-quiet              before   1.7  4.4  3.1 | final   1.4  1.2  1.3
+parakeet none f-swell10            before   0.9  3.7  2.3 | final   0.9  2.3  1.6
+parakeet none f-swell15            before   4.0  6.1  5.2 | final   3.1  1.6  2.2
+parakeet none h-fan15              before   3.6  4.5  4.1 | final   1.0  1.7  1.3
+parakeet none h-pink10             before   1.1  4.4  2.8 | final   1.6  2.8  2.2
+parakeet none h-pink10b            before   1.1  4.8  3.0 | final   2.1  4.0  3.1
+parakeet none h-quiet              before   3.3  4.4  3.9 | final   1.1  1.2  1.2
+parakeet none h-swell12            before   1.0  4.3  2.7 | final   1.1  1.5  1.3
+parakeet none h-swell20            before   5.4  1.4  3.4 | final   0.6  1.1  0.8
+parakeet wav f-fan12               before  34.9  2.2 18.3 | final  12.0  1.5  6.7
+parakeet wav f-pink12              before  28.1  5.7 15.3 | final   9.3  3.3  5.9
+parakeet wav f-pink15              before  32.2  1.8 16.7 | final   9.1  1.9  5.5
+parakeet wav f-quiet               before  34.9  4.4 19.4 | final   1.0  1.2  1.1
+parakeet wav f-swell10             before  36.0  3.7 19.6 | final  35.5  2.3 18.6
+parakeet wav f-swell15             before  34.0  6.1 18.1 | final   8.4  1.6  4.5
+parakeet wav h-fan15               before  42.7  4.5 23.3 | final   5.3  1.7  3.4
+parakeet wav h-pink10              before  54.4  4.4 29.0 | final  25.6  2.8 14.0
+parakeet wav h-pink10b             before  34.3  4.8 19.3 | final   9.7  4.0  6.8
+parakeet wav h-quiet               before  21.5  4.4 12.8 | final   0.6  1.2  0.9
+parakeet wav h-swell12             before  38.9  4.3 21.3 | final  30.2  1.5 15.6
+parakeet wav h-swell20             before  40.0  1.4 20.4 | final   8.8  1.1  4.9
+group / config: CER me others all | forced% | speech p50 p90 | mean me others | me end p50 | lost% | calls
+haas     clean before         n=12 |  1.35  1.08  1.19 |  67 |  9.9 17.2 | 13.5  7.5 | 10.9 | 0.1 | 43
+haas     clean final          n=12 |  1.15  1.36  1.25 |   9 |  4.1 10.5 |  5.2  4.8 |  1.0 | 0.1 | 54
+haas     echo  before         n=12 | 33.32  1.08 16.63 |  70 |  9.7 16.8 | 13.3  7.5 | 10.2 | 4.6 | 48
+haas     echo  final          n=12 | 11.69  1.36  6.31 |  14 |  4.1 10.4 |  5.1  4.8 |  0.9 | 0.8 | 70
+parakeet clean before         n=12 |  2.38  3.98  3.21 |  67 |  9.9 17.1 | 13.4  7.5 | 10.9 | 0.1 | 43
+parakeet clean final          n=12 |  1.43  2.02  1.73 |   9 |  4.0 10.4 |  5.2  4.7 |  1.0 | 0.1 | 54
+parakeet echo  before         n=12 | 36.01  3.98 19.46 |  70 |  9.6 16.8 | 13.3  7.5 | 10.3 | 5.0 | 48
+parakeet echo  final          n=12 | 12.95  2.02  7.33 |  14 |  4.0 10.3 |  5.1  4.7 |  0.8 | 0.6 | 70
+
+haas none d10b                     before   2.4  0.9  1.6 | final   3.7  1.7  2.6
+haas none d10c                     before   2.1  1.5  1.8 | final   1.3  1.2  1.2
+haas none d15b                     before   3.6  1.3  2.3 | final   1.2  0.9  1.0
+haas -12@60 d10b                   before  42.8  0.9 18.9 | final   9.1  1.7  4.9
+haas -12@60 d10c                   before  30.1  1.5 13.8 | final  10.5  1.2  5.2
+haas -12@60 d15b                   before  27.5  1.3 12.6 | final   8.6  0.9  4.2
+parakeet none d10b                 before   5.1  7.7  6.6 | final   3.3  3.4  3.4
+parakeet none d10c                 before   6.0  2.5  4.0 | final   2.8  1.6  2.1
+parakeet none d15b                 before   4.7  7.8  6.5 | final   2.2  3.0  2.7
+parakeet -12@60 d10b               before  40.2  7.7 21.6 | final   8.6  3.4  5.6
+parakeet -12@60 d10c               before  26.2  2.5 12.7 | final  13.2  1.6  6.6
+parakeet -12@60 d15b               before  32.0  7.8 18.2 | final   6.6  3.0  4.5
+group / config: CER me others all | forced% | speech p50 p90 | mean me others | me end p50 | lost% | calls
+haas     echo  before         n= 3 | 33.49  1.26 15.09 |  92 | 11.7 19.9 | 16.8  8.9 | 13.0 | 3.5 | 64
+haas     echo  final          n= 3 |  9.40  1.31  4.78 |  27 |  5.1 11.6 |  6.1  5.8 |  0.7 | 0.7 | 89
+haas     clean before         n= 3 |  2.71  1.26  1.88 |  89 | 11.8 19.1 | 16.2  8.9 | 13.5 | 0.2 | 52
+haas     clean final          n= 3 |  2.03  1.31  1.62 |  20 |  5.2 11.6 |  6.1  5.8 |  1.0 | 0.2 | 59
+parakeet echo  before         n= 3 | 32.79  6.00 17.50 |  92 | 11.7 20.2 | 16.9  8.9 | 13.2 | 4.5 | 64
+parakeet echo  final          n= 3 |  9.47  2.66  5.58 |  27 |  5.1 11.6 |  6.1  5.8 |  0.7 | 0.7 | 89
+parakeet clean before         n= 3 |  5.28  6.00  5.69 |  89 | 11.8 19.1 | 16.4  8.9 | 13.6 | 0.7 | 52
+parakeet clean final          n= 3 |  2.77  2.66  2.71 |  20 |  5.2 11.6 |  6.1  5.8 |  1.1 | 0.2 | 59
+
+## Quiet, late echo (-20 dB, 350 ms) in loud noise
+haas -20@350 d10b                  before  18.0  0.9  8.3 | final  18.7  1.7  9.0
+haas -20@350 d10c                  before  10.7  1.5  5.5 | final   8.3  1.2  4.3
+haas -20@350 f-swell10             before  17.2  1.0  9.0 | final   5.1  1.5  3.3
+haas -20@350 h-pink10              before   1.3  1.4  1.3 | final   5.8  2.5  4.1
+haas -20@350 h-pink10b             before   8.1  1.7  4.8 | final   2.8  3.0  2.9
+parakeet -20@350 d10b              before  49.7  7.7 25.7 | final  34.1  3.4 16.6
+parakeet -20@350 d10c              before  35.7  2.5 16.7 | final  12.1  1.6  6.1
+parakeet -20@350 f-swell10         before  30.8  3.7 17.0 | final   9.8  2.3  6.0
+parakeet -20@350 h-pink10          before  24.8  4.4 14.4 | final  12.5  2.8  7.6
+parakeet -20@350 h-pink10b         before  41.9  4.8 23.0 | final  10.3  4.0  7.1
+group / config: CER me others all | forced% | speech p50 p90 | mean me others | me end p50 | lost% | calls
+haas     echo  before         n= 5 | 11.07  1.29  5.77 |  95 | 12.3 19.9 | 16.4  9.2 | 14.3 | 0.0 | 45
+haas     echo  final          n= 5 |  8.17  2.00  4.73 |  15 |  4.8 11.3 |  6.1  5.2 |  1.6 | 0.2 | 57
+parakeet echo  before         n= 5 | 36.55  4.64 19.39 |  95 | 12.3 19.9 | 16.5  9.2 | 14.4 | 0.2 | 45
+parakeet echo  final          n= 5 | 15.76  2.82  8.67 |  15 |  4.8 11.3 |  6.1  5.2 |  1.5 | 0.4 | 57
+
+## Real recordings with noise / echo added, against the transcript of the clean audio (real_robust.py; aggregates only)
+engine case config | diff% per recording | mean diff% (missing, extra) | forced% | wait p50 s
+haas     clean  before |   3.2   3.8   4.9   1.2   6.2   3.4 |   3.8 ( 1.8,  0.7) |  66 | 8.4
+haas     clean  now    |   2.9   6.3   7.3   3.2   7.1   4.7 |   5.2 ( 2.5,  0.9) |   7 | 3.9
+haas     snr20  before |   3.9   5.0   9.0   3.9   3.5  17.4 |   7.1 ( 3.7,  1.8) |  85 | 9.4
+haas     snr20  now    |   2.9   7.3   9.2   4.5   5.4  17.9 |   7.9 ( 3.8,  1.6) |   0 | 3.6
+haas     snr10  before |  51.0  16.3  54.8  80.2  53.6  33.1 |  48.2 (41.6,  0.9) |  96 | 10.1
+haas     snr10  now    |  26.9  21.8  40.0  50.3  19.7  34.8 |  32.3 (21.6,  1.5) |   3 | 3.8
+haas     echo12 before |   2.0   6.2   3.2   3.5   4.9  27.0 |   7.8 ( 1.0,  4.1) |  79 | 9.3
+haas     echo12 now    |   3.0   5.8   6.8   5.0   6.0  16.5 |   7.2 ( 1.8,  3.8) |   4 | 3.6
+haas     echo12nbefore |  44.2  14.7  66.7  80.3  53.9  66.5 |  54.4 (41.8,  7.9) |  94 | 10.5
+haas     echo12nnow    |  23.8  16.8  39.2  60.5  19.7  67.5 |  37.9 (21.0,  9.7) |   0 | 3.8
+parakeet clean  before |   2.0   2.6   2.6   3.7   3.7   4.0 |   3.1 ( 1.3,  0.9) |  66 | 8.3
+parakeet clean  now    |   1.3   3.5   1.3   1.5   5.2   4.4 |   2.9 ( 1.4,  0.6) |   7 | 3.9
+parakeet snr20  before |   3.7   2.4   6.2   3.5   4.1  16.3 |   6.0 ( 3.1,  1.3) |  85 | 9.3
+parakeet snr20  now    |   2.3   7.1   6.6   3.9   5.4  16.6 |   7.0 ( 4.2,  0.9) |   0 | 3.6
+parakeet snr10  before |  46.8  18.7  52.2  79.7  51.7  26.0 |  45.9 (39.5,  0.8) |  96 | 10.1
+parakeet snr10  now    |  19.1  13.0  37.7  48.1  15.7  28.0 |  26.9 (17.4,  1.4) |   3 | 3.8
+parakeet echo12 before |   1.7   4.0   4.7   3.2   2.4  46.7 |  10.4 ( 1.5,  7.0) |  79 | 9.3
+parakeet echo12 now    |   3.0   4.3   7.1   4.8   3.2  12.3 |   5.8 ( 2.0,  1.8) |   4 | 3.6
+parakeet echo12nbefore |  42.1  23.3  66.7  79.7  51.8  63.1 |  54.4 (40.6,  7.2) |  94 | 10.6
+parakeet echo12nnow    |  12.8  21.0  37.4  59.1  17.9  44.1 |  32.0 (18.8,  6.9) |   0 | 3.7
+
+## Real recordings, pauses (real.py): reference, before, after for each of six recordings
+ 8/28/0.5 | 3 | 0 | 18.4 | 67 | 14.5/25.5 | 308 | 0.0 | 8.7
+ 4/15/0.5 | 6 | 0 | 9.2 | 83 | 10.4/14.1 | 302 | 3.2 | 17.0
+ 4/15/0.5 | 8 | 1 | 6.8 | 12 | 4.3/10.3 | 304 | 2.9 | 18.5
+ 8/28/0.5 | 4 | 0 | 21.8 | 0 | 11.6/23.3 | 523 | 0.0 | 16.7
+ 4/15/0.5 | 8 | 0 | 10.9 | 62 | 8.2/13.6 | 508 | 3.8 | 17.7
+ 4/15/0.5 | 13 | 0 | 6.7 | 0 | 3.7/8.9 | 504 | 6.3 | 19.1
+ 8/28/0.5 | 8 | 2 | 21.6 | 75 | 16.7/25.8 | 467 | 0.0 | 11.6
+ 4/15/0.5 | 14 | 5 | 11.4 | 86 | 9.2/14.1 | 468 | 4.9 | 12.3
+ 4/15/0.5 | 22 | 13 | 5.4 | 0 | 3.1/6.5 | 461 | 7.3 | 12.4
+ 8/28/0.5 | 13 | 9 | 17.1 | 62 | 16.4/25.7 | 1037 | 0.0 | 8.2
+ 4/15/0.5 | 20 | 22 | 11.0 | 85 | 8.9/14.0 | 1035 | 2.6 | 8.6
+ 4/15/0.5 | 29 | 26 | 7.1 | 14 | 4.5/11.5 | 1030 | 3.7 | 9.1
+ 8/28/0.5 | 11 | 3 | 22.4 | 45 | 12.9/23.8 | 1006 | 0.0 | 12.1
+ 4/15/0.5 | 22 | 10 | 9.1 | 73 | 9.3/14.0 | 995 | 6.6 | 11.9
+ 4/15/0.5 | 31 | 11 | 6.2 | 6 | 3.7/9.4 | 989 | 7.1 | 12.8
+ 8/28/0.5 | 77 | 0 | 11.7 | 8 | 6.7/17.3 | 5443 | 0.0 | 18.3
+ 4/15/0.5 | 120 | 0 | 7.5 | 16 | 4.7/11.4 | 5383 | 5.1 | 19.7
+ 4/15/0.5 | 142 | 3 | 6.2 | 4 | 3.9/9.3 | 5369 | 5.3 | 20.1
+
+## Power, Haas-ja, snr20, speed=4 (energy.py). Other apps used the GPU meanwhile.
+run | GPU ms/s | GPU mW (run) | DRAM mW | CPU ms/s | CPU mW | total mW | footprint MB | (other GPU mW)
+before1 | 14.0 | 115 (544) | 36 | 22.1 | 39 | 190 | 3191 | 1712
+before2 | 18.0 | 134 (149) | 31 | 39.2 | 78 | 243 | 3197 | 77
+now1 | 11.4 | 107 (171) | 44 | 19.3 | 43 | 193 | 3199 | 300
+now2 | 13.0 | 100 (468) | 41 | 28.7 | 71 | 212 | 3147 | 1567
+echo-before | 18.1 | 196 (297) | 54 | 40.6 | 94 | 345 | 3238 | 526
+echo-now | 18.3 | 222 (552) | 63 | 32.5 | 79 | 365 | 3170 | 1553
+before1.jsonl ASR calls 54 ASR s 11.2
+before2.jsonl ASR calls 54 ASR s 34.4
+echo-before.jsonl ASR calls 62 ASR s 15.7
+echo-now.jsonl ASR calls 83 ASR s 12.5
+now1.jsonl ASR calls 57 ASR s 7.5
+now2.jsonl ASR calls 57 ASR s 12.6
+
+[exited with code 0]

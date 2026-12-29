@@ -3,7 +3,9 @@
 //!   meeting-profile replay <dir> [mic=me.wav] [engine=haas|parakeet|whisper|proto:<spec>]
 //!                   [min=4] [max=15] [pause=0.5] [speed=1|0] [seconds=N] [out=run.jsonl]
 //!                   [solo=1] [echo=-12 echo_ms=60] [draft=2]
-//!                   before the changes: adapt=0 hold=1 (hold=0: never wait for the echo check)
+//!                   [snr=10: noise on the mic] [alternate=1: one recording as both sides of a call, in turns]
+//!                   before the changes: adapt=0 hold=1 long=99 recent=0 (hold=0: never wait for the echo check)
+//!   meeting-profile many < jobs       (one `<dir> key=value…` per line, speed=0; identical chunks are transcribed once)
 //!   meeting-profile bench  <wav> [engine=…] [lens=2,4,8,15,30] [seconds=90] [gap=0]
 //!   meeting-profile resample
 //!
@@ -35,8 +37,18 @@ mod cfg {
     pub fn max_chunk_samples() -> usize { MAX.load(Relaxed) }
     pub fn pause_frames() -> usize { PAUSE.load(Relaxed) }
     static ADAPT: AtomicUsize = AtomicUsize::new(1);
-    /// 0 never, 1 whenever the other side is audible, 2 the product's EchoDetector.
+    /// 0 never, 1 whole chunks the other side is audible in, 2 the product's EchoDetector.
     static HOLD: AtomicUsize = AtomicUsize::new(2);
+    /// Frames; "never" is longer than any chunk.
+    static LONG_PAUSE: AtomicUsize = AtomicUsize::new(crate::live::samples(2.0) / 512);
+    static RECENT: AtomicUsize = AtomicUsize::new(15);
+    pub fn recent() -> f64 { let s = RECENT.load(Relaxed) as f64; if s == 0.0 { f64::NEG_INFINITY } else { s } }
+    pub fn set_recent(sec: f64) { RECENT.store(sec as usize, Relaxed); }
+    static SMOOTH: AtomicUsize = AtomicUsize::new(7);
+    pub fn smooth() -> usize { SMOOTH.load(Relaxed) }
+    pub fn set_smooth(frames: f64) { SMOOTH.store(frames as usize, Relaxed); }
+    pub fn long_pause_frames() -> usize { LONG_PAUSE.load(Relaxed) }
+    pub fn set_long_pause(sec: f64) { LONG_PAUSE.store(crate::live::samples(sec) / 512, Relaxed); }
     pub fn adapt() -> bool { ADAPT.load(Relaxed) == 1 }
     pub fn hold() -> Option<bool> { match HOLD.load(Relaxed) { 0 => Some(false), 1 => Some(true), _ => None } }
     pub fn set_changes(adapt: f64, hold: f64) { ADAPT.store(adapt as usize, Relaxed); HOLD.store(hold as usize, Relaxed); }
@@ -122,14 +134,68 @@ fn read_wav(p: &Path) -> Vec<f32> {
     r.samples::<i16>().map(|s| s.unwrap() as f32 / 32768.0).collect()
 }
 
+/// 90th percentile frame level, dBFS.
+fn speech_level(x: &[f32]) -> f32 {
+    let mut db: Vec<f32> = x.chunks_exact(512).map(memo::frame_dbfs).collect();
+    db.sort_by(f32::total_cmp);
+    db[db.len() * 9 / 10]
+}
+
+/// Adds pink noise at `db` dBFS (always the same).
+fn add_noise(x: &mut [f32], db: f32) {
+    let (mut r, mut b) = (0x2545_f491u32, [0.0f32; 3]);
+    let noise: Vec<f32> = x.iter().map(|_| {
+        r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+        let w = r as f32 / u32::MAX as f32 * 2.0 - 1.0;
+        b[0] = 0.99765 * b[0] + w * 0.0990460; // Kellet's pink filter
+        b[1] = 0.96300 * b[1] + w * 0.2965164;
+        b[2] = 0.57000 * b[2] + w * 1.0526913;
+        b[0] + b[1] + b[2] + w * 0.1848
+    }).collect();
+    let rms = (noise.iter().map(|v| v * v).sum::<f32>() / noise.len() as f32).sqrt();
+    let gain = 10f32.powf(db / 20.0) / rms;
+    x.iter_mut().zip(noise).for_each(|(s, n)| *s += n * gain);
+}
+
+/// A one-track recording as a two-sided call: its stretches between pauses of
+/// 0.5 s go to either side in turn (at least 3 s each).
+fn take_turns(x: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    let (mut me, mut others) = (vec![0.0; x.len()], vec![0.0; x.len()]);
+    let pause = speech_level(x) - 18.0;
+    let (mut quiet, mut from, mut mine) = (0, 0, true);
+    for (i, f) in x.chunks_exact(512).enumerate() {
+        quiet = if memo::frame_dbfs(f) < pause { quiet + 1 } else { 0 };
+        let at = (i + 1) * 512;
+        if quiet == 16 && at - from > 3 * 16000 || at + 512 > x.len() {
+            let to = if at + 512 > x.len() { x.len() } else { at - 8 * 512 };
+            (if mine { &mut me } else { &mut others })[from..to].copy_from_slice(&x[from..to]);
+            (from, mine) = (to, !mine);
+        }
+    }
+    (me, others)
+}
+
 struct NoObserver;
 impl AudioObserver for NoObserver {}
 
-fn replay(dir: &Path, o: &HashMap<String, String>) -> Result<()> {
+/// Results by engine and exact samples, for `many`: most chunks are the same from one configuration to the next.
+type Cache = HashMap<(String, u64), (String, f64)>;
+
+fn hash(s: &[f32]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.iter().for_each(|x| x.to_bits().hash(&mut h));
+    h.finish()
+}
+
+fn replay(dir: &Path, o: &HashMap<String, String>, engine: &Engine, mut cache: Option<&mut Cache>) -> Result<()> {
     let get = |k: &str, d: &str| o.get(k).cloned().unwrap_or_else(|| d.into());
     let num = |k: &str, d: f64| o.get(k).map_or(d, |v| v.parse().unwrap());
     cfg::set(num("min", 4.0), num("max", 15.0), num("pause", 0.5));
     cfg::set_changes(num("adapt", 1.0), num("hold", 2.0));
+    cfg::set_long_pause(num("long", 2.0));
+    cfg::set_recent(num("recent", 15.0));
+    cfg::set_smooth(num("smooth", 7.0));
     let speed = num("speed", 1.0);
     let draft = (num("draft", 0.0) * SR) as usize;
     let mut mic = read_wav(&dir.join(get("mic", "me.wav")));
@@ -137,13 +203,25 @@ fn replay(dir: &Path, o: &HashMap<String, String>) -> Result<()> {
     let n = ((num("seconds", 1e9) * SR) as usize).min(mic.len()).min(others.len());
     mic.truncate(n);
     others.truncate(n);
+    let own_level = speech_level(&mic) - 18.0;
+    if o.contains_key("alternate") {
+        (mic, others) = take_turns(&mic);
+    }
+    // Where the user talks, before noise and echo are added.
+    let own: Vec<bool> = mic.chunks_exact(512).map(|f| memo::frame_dbfs(f) > own_level).collect();
+    if o.contains_key("alternate") {
+        add_noise(&mut mic, -58.0);
+    }
+    if o.contains_key("snr") {
+        let level = speech_level(&mic) - num("snr", 0.0) as f32;
+        add_noise(&mut mic, level);
+    }
     if o.contains_key("echo") {
         // The other side out of the speakers and into the mic, `echo` dB from its level.
         let (gain, delay) = (10f32.powf(num("echo", 0.0) as f32 / 20.0), (num("echo_ms", 60.0) / 1e3 * SR) as usize);
         for i in delay..n { mic[i] += others[i - delay] * gain; }
     }
 
-    let engine = Engine::load(&get("engine", "haas"))?;
     let mut gate = gate::Gate::default();
     gate.has_speech(&vec![0.0; 1024]);
     let mut out: Box<dyn Write> = match o.get("out") { Some(p) => Box::new(std::fs::File::create(p)?), None => Box::new(std::io::stdout()) };
@@ -192,6 +270,7 @@ fn replay(dir: &Path, o: &HashMap<String, String>) -> Result<()> {
             "chunk": id, "source": src, "start": start as f64 / SR, "len": len as f64 / SR,
             "cut": cut_at as f64 / SR, "got": t0.elapsed().as_secs_f64(), "silent": silent, "prominent": prominent,
             "may_echo": may_echo, "queued": queued.get(),
+            "own": if src == Source::Me { own[(start / 512).min(own.len())..((start + len) / 512).min(own.len())].iter().filter(|&&t| t).count() as f64 * 512.0 / SR } else { 0.0 },
         }));
         Some(c)
     });
@@ -217,11 +296,17 @@ fn replay(dir: &Path, o: &HashMap<String, String>) -> Result<()> {
                 r["draft_ms"] = json!(t.elapsed().as_secs_f64() * 1e3);
                 r["drafts"] = json!(n);
             }
+            let key = cache.as_ref().map(|_| (get("engine", "haas"), hash(s)));
             let (t, c) = (Instant::now(), thread_cpu());
-            let (text, st) = engine.run(s)?;
+            let known = key.as_ref().and_then(|k| cache.as_ref()?.get(k).cloned());
+            let (text, st, ms) = match known {
+                Some((text, ms)) => (text, None, ms),
+                None => { let (text, st) = engine.run(s)?; (text, st, t.elapsed().as_secs_f64() * 1e3) }
+            };
+            if let (Some(cache), Some(k)) = (cache.as_mut(), key) { cache.insert(k, (text.clone(), ms)); }
             let mut r = recs.borrow_mut();
             let r = r.last_mut().unwrap();
-            r["asr_ms"] = json!(t.elapsed().as_secs_f64() * 1e3);
+            r["asr_ms"] = json!(ms);
             r["asr_cpu_ms"] = json!((thread_cpu() - c) * 1e3);
             r["chars"] = json!(text.chars().count());
             if let Some(st) = st { r["enc_ms"] = json!(st.enc * 1e3); r["dec_ms"] = json!(st.dec * 1e3); }
@@ -306,7 +391,21 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let opts = |from: usize| -> HashMap<String, String> { args.iter().skip(from).filter_map(|a| a.split_once('=')).map(|(k, v)| (k.into(), v.into())).collect() };
     match args.get(1).map(String::as_str) {
-        Some("replay") => replay(Path::new(&args[2]), &opts(3)),
+        Some("replay") => { let o = opts(3); replay(Path::new(&args[2]), &o, &Engine::load(o.get("engine").map_or("haas", |e| e))?, None) }
+        // Replays listed one per line (`<dir> [key=value]…`) on stdin, in one process.
+        Some("many") => {
+            let (mut engines, mut cache) = (HashMap::<String, Engine>::new(), Cache::new());
+            for line in std::io::stdin().lines() {
+                let line = line?;
+                let mut words = line.split_whitespace();
+                let Some(dir) = words.next() else { continue };
+                let o: HashMap<String, String> = words.filter_map(|a| a.split_once('=')).map(|(k, v)| (k.into(), v.into())).collect();
+                let name = o.get("engine").cloned().unwrap_or("haas".into());
+                if !engines.contains_key(&name) { engines.insert(name.clone(), Engine::load(&name)?); }
+                replay(Path::new(dir), &o, &engines[&name], Some(&mut cache))?;
+            }
+            Ok(())
+        }
         Some("bench") => bench(Path::new(&args[2]), &opts(3)),
         Some("resample") => resample(),
         _ => Err(anyhow!("usage: meeting-profile replay|bench|resample …")),

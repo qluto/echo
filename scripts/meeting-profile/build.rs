@@ -30,19 +30,31 @@ fn main() {
     live.truncate(live.find("#[cfg(test)]\nmod tests").unwrap());
     let live_tests_only = "    #[cfg(test)]\n";
     live = live.replace(live_tests_only, "");
-    for (name, default) in [("MIN_CHUNK_SAMPLES", "samples(4.0)"), ("MAX_CHUNK_SAMPLES", "samples(15.0)"), ("PAUSE_FRAMES", "samples(0.5) / VAD_FRAME_SIZE")] {
+    for (name, default) in [("MIN_CHUNK_SAMPLES", "samples(4.0)"), ("MAX_CHUNK_SAMPLES", "samples(15.0)"), ("PAUSE_FRAMES", "samples(0.5) / VAD_FRAME_SIZE"), ("LONG_PAUSE_FRAMES", "samples(2.0) / VAD_FRAME_SIZE")] {
         swap(&mut live, &format!("const {name}: usize = {default};"), "");
-        live = live.replace(name, &format!("crate::cfg::{}()", name.to_lowercase()));
+        // Whole names only (PAUSE_FRAMES is also the end of LONG_PAUSE_FRAMES).
+        live = live.replace(&format!("LONG_{name}"), "\u{1}").replace(name, &format!("crate::cfg::{}()", name.to_lowercase())).replace('\u{1}', &format!("LONG_{name}"));
     }
     // adapt=0: the pause threshold before it followed the noise floor.
     swap(&mut live, "let threshold = pause_threshold(speech, self.noise_floor());", "let threshold = if crate::cfg::adapt() { pause_threshold(speech, self.noise_floor()) } else { speech - PAUSE_DROP_DB };");
-    // hold=1: every mic line said while the other side is audible waits for the echo check, as before
-    // EchoDetector; hold=0: none does.
-    swap(&mut live, "chunk.may_echo = echo.may_echo(chunk.start / VAD_FRAME_SIZE, &chunk.samples);",
-        "let from = chunk.start / VAD_FRAME_SIZE;\n            chunk.may_echo = match crate::cfg::hold() { Some(hold) => hold && echo.others_active(from, from + chunk.samples.len() / VAD_FRAME_SIZE), None => echo.may_echo(from, &chunk.samples) };");
-    swap(&mut live, "    may_echo: bool,\n}", "    may_echo: bool,\n    /// Stream position (samples) when the cut was made.\n    pub cut_at: usize,\n}");
+    // hold=1: mic chunks stay whole, and wait for the echo check if the other side is audible in 30% of
+    // them, as before the changes; hold=0: none waits.
+    swap(&mut live, "{ echo.check(chunk) } else { chunk.split_at_speech() };", "{
+            match crate::cfg::hold() { None => echo.check(chunk), Some(hold) => Chunk { may_echo: hold && echo.others_active(&chunk), ..chunk }.split_at_speech() }
+        } else { chunk.split_at_speech() };");
+    live.push_str("\nimpl EchoDetector { fn others_active(&self, chunk: &Chunk) -> bool {
+        let (from, frames) = (chunk.start / VAD_FRAME_SIZE - self.base, chunk.samples.len() / VAD_FRAME_SIZE);
+        let to = (from + frames).min(self.others_db.len());
+        from < to && self.others_db.range(from..to).filter(|&&db| db > OTHERS_ACTIVE_DBFS).count() as f64 / (to - from) as f64 >= OTHERS_ACTIVE_SHARE
+    } }\n");
+    // recent=0: a chunk is judged on its own.
+    swap(&mut live, "const SPEECH_GOES_ON_SEC: f64 = 15.0;", "");
+    live = live.replace("SPEECH_GOES_ON_SEC", "crate::cfg::recent()");
+    swap(&mut live, "const SMOOTH_FRAMES: usize = 7;", "");
+    live = live.replace("SMOOTH_FRAMES", "crate::cfg::smooth()");
+    swap(&mut live, "    may_echo: bool,\n    /// The room's", "    may_echo: bool,\n    /// Stream position (samples) when the cut was made.\n    pub cut_at: usize,\n    /// The room's");
     swap(&mut live, "let rest = self.buf.split_off(at);", "let cut_at = self.start + self.buf.len();\n        let rest = self.buf.split_off(at);");
-    swap(&mut live, "prominent, may_echo: false };", "prominent, may_echo: false, cut_at };");
+    swap(&mut live, "prominent, may_echo: false, floor, pause };", "prominent, may_echo: false, floor, pause, cut_at };");
     live.push_str("\nimpl Chunk { pub fn meta(&self) -> (Source, usize, usize, usize, bool, bool, bool) { (self.source, self.start, self.samples.len(), self.cut_at, self.silent, self.prominent, self.may_echo) } }\n");
     fs::write(out.join("live.rs"), live).unwrap();
 

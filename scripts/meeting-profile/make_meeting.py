@@ -1,6 +1,7 @@
 """Make a synthetic two-track Japanese meeting with `say` (offline, macOS voices).
 
-usage: uv run --no-project --with numpy python make_meeting.py <out_dir> [snr_db]
+usage: uv run --no-project --with numpy python make_meeting.py <out_dir> [snr_db] [key=value]...
+  held-out sets: script=2 me=<voice> others=<voice> noise=pink|swell|fan seed=7 rt=0.5 echo_rt=0 (reverb on the echo) echo=-12 echo_ms=60
 
 With snr_db the tracks are degraded: the mic gets room reverb (RT60 0.5 s) and
 pink noise that far below the speech level; the other side is band-limited to
@@ -84,34 +85,57 @@ def level(x, db):
     fr = x[: len(x) // 512 * 512].reshape(-1, 512)
     return x * 10 ** ((db - 20 * np.log10(np.percentile(np.sqrt((fr**2).mean(1)), 90))) / 20)
 
-def degrade(x, speech_db, snr, rng, phone):
+def swell(n, db, rng):
+    """Pink noise whose level wanders by about ±5 dB over seconds (a cafe, traffic)."""
+    k = np.interp(np.arange(n), np.arange(0, n + SR, SR), rng.normal(0, 3.5, n // SR + 2)[: len(np.arange(0, n + SR, SR))])
+    x = pink(n, 0, rng) * 10 ** (k / 20)
+    return (x / np.sqrt((x**2).mean()) * 10 ** (db / 20)).astype(np.float32)
+
+def fan(n, db, rng):
+    """Air conditioning: low rumble and a hum."""
+    f = np.fft.rfft(rng.standard_normal(n)); hz = np.fft.rfftfreq(n, 1 / SR)
+    x = np.fft.irfft(f / np.maximum(hz, 40), n)
+    x = x / x.std() + 0.5 * np.sin(2 * np.pi * 120 * np.arange(n) / SR)
+    return (x / np.sqrt((x**2).mean()) * 10 ** (db / 20)).astype(np.float32)
+
+NOISE = {"pink": pink, "swell": swell, "fan": fan}
+
+def reverb(x, rt, rng):
+    m = int(rt * SR); t = np.arange(m) / SR
+    rir = rng.standard_normal(m) * 10 ** (-3 * t / rt) * 0.02  # direct-to-reverb about +4 dB at 0.5 s
+    rir[0] = 1
+    k = len(x) + m
+    return np.fft.irfft(np.fft.rfft(x, k) * np.fft.rfft(rir, k), k)[: len(x)].astype(np.float32)
+
+def degrade(x, speech_db, snr, rng, phone, noise=pink, rt=0.5):
     if phone:
         f = np.fft.rfft(x); hz = np.fft.rfftfreq(len(x), 1 / SR)
         f[(hz < 300) | (hz > 3400)] = 0
-        return np.fft.irfft(f, len(x)).astype(np.float32) + pink(len(x), speech_db - snr - 6, rng)
-    m = int(0.5 * SR); t = np.arange(m) / SR
-    rir = rng.standard_normal(m) * 10 ** (-3 * t / 0.5) * 0.02  # direct-to-reverb about +4 dB
-    rir[0] = 1
-    k = len(x) + m
-    y = np.fft.irfft(np.fft.rfft(x, k) * np.fft.rfft(rir, k), k)[: len(x)].astype(np.float32)
-    return y + pink(len(x), speech_db - snr, rng)
+        return np.fft.irfft(f, len(x)).astype(np.float32) + noise(len(x), speech_db - snr - 6, rng)
+    return reverb(x, rt, rng) + noise(len(x), speech_db - snr, rng)
 
 def write(path, x):
     with wave.open(path, "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR)
         w.writeframes((np.clip(x, -1, 1) * 32767).astype(np.int16).tobytes())
 
-def main(out, snr=None):
+def main(out, *args):
+    o = dict(a.split("=") for a in args if "=" in a)
+    snr = next((a for a in args if "=" not in a), None)
+    global SCRIPT
+    if o.get("script") == "2": from script2 import SCRIPT
+    voice = {s: (o.get(s, v), rate) for s, (v, rate) in VOICE.items()}
+    noise_of, rt = NOISE[o.get("noise", "pink")], float(o.get("rt", 0.5))
     os.makedirs(out, exist_ok=True)
     utts, t = [], 0.0
     with tempfile.TemporaryDirectory() as tmp:
         for spk, gap, text in SCRIPT:
-            x = level(say(*VOICE[spk], text, tmp), -24 if spk == "me" else -20)
+            x = level(say(*voice[spk], text, tmp), -24 if spk == "me" else -20)
             start = max(0.0, t + gap)
             utts.append((spk, start, x, text))
             t = max(t, start + len(x) / SR)
     n = int((t + 3) * SR)
-    rng = np.random.default_rng(7)
+    rng = np.random.default_rng(int(o.get("seed", 7)))
     track = {"me": np.zeros(n, np.float32), "others": np.zeros(n, np.float32)}
     ref = []
     for spk, start, x, text in utts:
@@ -119,12 +143,13 @@ def main(out, snr=None):
         track[spk][i: i + len(x)] += x
         ref.append({"source": spk, "start": round(start, 3), "end": round(start + len(x) / SR, 3), "text": text})
     if snr is not None:
-        track["me"] = degrade(track["me"], -24, float(snr), rng, False)
-        track["others"] = degrade(track["others"], -20, float(snr), rng, True)
+        track["me"] = degrade(track["me"], -24, float(snr), rng, False, noise_of, rt)
+        track["others"] = degrade(track["others"], -20, float(snr), rng, True, noise_of)
     noise = pink(n, -58, rng)  # a quiet room; the other side is digital silence between turns
     write(f"{out}/me.wav", track["me"] + noise)
     write(f"{out}/others.wav", track["others"])
-    echo = np.concatenate([np.zeros(int(0.06 * SR), np.float32), track["others"]])[:n] * 10 ** (-12 / 20)
+    echo = np.concatenate([np.zeros(int(float(o.get("echo_ms", 60)) / 1e3 * SR), np.float32), track["others"]])[:n] * 10 ** (float(o.get("echo", -12)) / 20)
+    if float(o.get("echo_rt", 0)): echo = reverb(echo, float(o["echo_rt"]), rng)
     write(f"{out}/me_echo.wav", track["me"] + noise + echo)
     json.dump(ref, open(f"{out}/ref.json", "w"), ensure_ascii=False, indent=1)
     sp = {s: sum(r["end"] - r["start"] for r in ref if r["source"] == s) for s in track}
