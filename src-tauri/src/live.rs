@@ -13,11 +13,13 @@
 //! on some microphones). But the mic sits on room noise for minutes at a time,
 //! and the engines hallucinate on noise (Whisper: "ご視聴ありがとうございました"),
 //! so a chunk only reaches ASR when it stands out from the room's noise floor
-//! or the VAD hears speech in it: speech is lost only if both miss it.
+//! or the VAD hears speech in it. Right after speech, any sound above the noise
+//! will do.
 
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::BufWriter;
+use std::ops::Range;
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
@@ -48,6 +50,13 @@ const PAUSE_FLOOR_SHARE: f32 = 0.4;
 /// With less than this between noise floor and "speech", there is no telling
 /// them apart (steady noise, or talk that hasn't paused yet).
 const MIN_SPEECH_RANGE_DB: f32 = 8.0;
+/// Speech after a pause this long gets a chunk of its own: Parakeet tends to
+/// skip a sentence that comes after seconds of room noise.
+const LONG_PAUSE_FRAMES: usize = samples(2.0) / VAD_FRAME_SIZE;
+/// How much of the pause before it goes with the speech.
+const LEAD_IN_FRAMES: usize = samples(0.3) / VAD_FRAME_SIZE;
+/// Loud bursts shorter than about half this many frames don't end a pause.
+const SMOOTH_FRAMES: usize = 7;
 const CUT_PROBE_SAMPLES: usize = samples(0.2);
 const MIN_FINAL_CHUNK_SAMPLES: usize = samples(0.3);
 /// A chunk with no frame above this is not sent to ASR at all.
@@ -62,17 +71,22 @@ const MIN_PROMINENT_FRAMES: usize = 5;
 /// at least this many letters: missed speech gives a full sentence, while
 /// keyboard clicks and other noise come back as a word or two ("キュウリ").
 const MIN_UNHEARD_LETTERS: usize = 6;
-/// The other side counts as talking during a mic chunk when this share of
-/// its frames is louder than `OTHERS_ACTIVE_DBFS`.
+/// So is one with this much sound above the room's noise, this soon after a
+/// chunk that did have speech: the VAD often hears only some of the sentences,
+/// and in a noisy room none of them may stand out.
+const MIN_SOUND_FRAMES: usize = samples(0.25) / VAD_FRAME_SIZE;
+const SPEECH_GOES_ON_SEC: f64 = 15.0;
+/// The other side counts as talking during a stretch when this share of its
+/// frames is speech, which is never below `OTHERS_ACTIVE_DBFS`.
 const OTHERS_ACTIVE_DBFS: f32 = -45.0;
 const OTHERS_ACTIVE_SHARE: f64 = 0.3;
-/// How much of the other side's loudness history is kept for that check
-/// (mic chunks are at most `MAX_CHUNK_SAMPLES` long and arrive in step).
+/// How much of the other side's loudness history is kept, to tell its speech
+/// from its line noise and to look for echo in.
 const OTHERS_HISTORY_FRAMES: usize = samples(120.0) / VAD_FRAME_SIZE;
-/// The mic is hearing the speakers when its loudness rises and falls with the
-/// other side's. Over n frames the two must correlate by at least this / √n
-/// (4 s: 0.67, 8 s: 0.47, 15 s: 0.35): the shorter the stretch, the more alike
-/// unrelated speech looks. It matched in 1% of real, unrelated chunks…
+/// The echo's delay is where the mic's loudness rises and falls with the other
+/// side's. Over n frames the two must correlate by at least this / √n (4 s:
+/// 0.67, 8 s: 0.47, 15 s: 0.35), or the delay last measured stands: the shorter
+/// the stretch, the more alike unrelated speech looks (1% of real chunks)…
 const ECHO_CORRELATION: f32 = 7.5;
 /// …at some delay in this range: the system audio stream starts after the mic's,
 /// and the sound takes a while to come back (Bluetooth speakers: ~0.2 s).
@@ -81,10 +95,9 @@ const ECHO_MAX_LAG_FRAMES: isize = (samples(2.0) / VAD_FRAME_SIZE) as isize;
 /// Levels below this are as good as silence; without it, digital silence
 /// (-120 dBFS) would outweigh everything else in the correlation.
 const ECHO_LEVEL_FLOOR_DBFS: f32 = -60.0;
-/// Once heard, an echo stays possible for this much more of the mic chunks the
-/// other side talks in: while the user talks too, their own voice hides it.
-/// Time the other side is quiet doesn't count; it says nothing about echo.
-const ECHO_MEMORY_FRAMES: usize = samples(120.0) / VAD_FRAME_SIZE;
+/// Between the other side's echo and the user's own words the mic is quiet for
+/// at least this long; where it isn't, the two stay in one line.
+const TURN_GAP_FRAMES: usize = samples(0.25) / VAD_FRAME_SIZE;
 /// A mic line counts as an echo of the speakers when this share of its
 /// character bigrams appears in what the other side said around it.
 const ECHO_CONTAINMENT: f64 = 0.6;
@@ -291,12 +304,55 @@ pub struct Chunk {
     silent: bool,
     /// Clearly louder than the noise floor; otherwise ASR runs only if the VAD hears speech.
     prominent: bool,
-    /// (Mic chunks) the other side was audible during it and the mic has been
-    /// hearing them, so it may contain their voice coming out of the speakers.
+    /// (Mic chunks) the other side was talking during it, so it may contain
+    /// their voice coming out of the speakers.
     may_echo: bool,
+    /// The room's noise level, and the level below which a frame is a pause (dBFS).
+    floor: f32,
+    pause: f32,
 }
 
 impl Chunk {
+    /// dBFS of each whole frame.
+    fn levels(&self) -> Vec<f32> {
+        self.samples.chunks_exact(VAD_FRAME_SIZE).map(frame_dbfs).collect()
+    }
+
+    /// Cut where speech starts after a long pause.
+    fn split_at_speech(self) -> Vec<Chunk> {
+        let levels = self.levels();
+        let starts: Vec<usize> = pauses(&levels, self.pause, LONG_PAUSE_FRAMES)
+            .into_iter()
+            .filter(|p| p.end < levels.len())
+            .map(|p| p.end - LEAD_IN_FRAMES)
+            .collect();
+        self.split(&starts)
+    }
+
+    /// Cut before these frames (ascending, inside the chunk). No audio is lost.
+    fn split(mut self, at: &[usize]) -> Vec<Chunk> {
+        let mut pieces = Vec::with_capacity(at.len() + 1);
+        for &frame in at.iter().rev() {
+            let samples = self.samples.split_off(frame * VAD_FRAME_SIZE);
+            pieces.push(Chunk { start: self.start + frame * VAD_FRAME_SIZE, samples, ..self });
+        }
+        pieces.push(self);
+        pieces.reverse();
+        if pieces.len() > 1 {
+            for piece in &mut pieces {
+                (piece.silent, piece.prominent) = loudness(&piece.levels(), piece.floor);
+            }
+        }
+        pieces
+    }
+
+    /// Something in it is louder than the room's noise.
+    fn has_sound(&self) -> bool {
+        // With no telling the two apart, `pause` is below the noise.
+        self.pause > self.floor
+            && smoothed(&self.levels()).iter().filter(|&&db| db >= self.pause).count() >= MIN_SOUND_FRAMES
+    }
+
     fn start_sec(&self) -> f64 {
         self.start as f64 / VAD_SAMPLE_RATE as f64
     }
@@ -382,14 +438,46 @@ impl Chunker {
         let floor = self.noise_floor();
         let frames = at.div_ceil(VAD_FRAME_SIZE).min(self.frame_db.len());
         let chunk_db = &self.frame_db[..frames];
-        let silent = chunk_db.iter().all(|&db| db < SILENT_DBFS);
-        let prominent = chunk_db.iter().filter(|&&db| db >= floor + PROMINENCE_DB).count() >= MIN_PROMINENT_FRAMES;
+        let (silent, prominent) = loudness(chunk_db, floor);
+        let pause = pause_threshold(percentile(chunk_db, 0.9), floor);
         // Frames straddling the cut are counted on both sides; harmless for a level.
         self.frame_db.drain(..at / VAD_FRAME_SIZE);
-        let chunk = Chunk { source: self.source, start: self.start, samples, silent, prominent, may_echo: false };
+        let chunk = Chunk { source: self.source, start: self.start, samples, silent, prominent, may_echo: false, floor, pause };
         self.start += at;
         chunk
     }
+}
+
+/// Whether a chunk with these frame levels is `silent` / `prominent`.
+fn loudness(levels: &[f32], floor: f32) -> (bool, bool) {
+    let silent = levels.iter().all(|&db| db < SILENT_DBFS);
+    let prominent = levels.iter().filter(|&&db| db >= floor + PROMINENCE_DB).count() >= MIN_PROMINENT_FRAMES;
+    (silent, prominent)
+}
+
+/// Running median: `levels` without bursts and dips shorter than half `SMOOTH_FRAMES`.
+fn smoothed(levels: &[f32]) -> Vec<f32> {
+    let half = SMOOTH_FRAMES / 2;
+    (0..levels.len())
+        .map(|i| percentile(&levels[i.saturating_sub(half)..(i + half + 1).min(levels.len())], 0.5))
+        .collect()
+}
+
+/// Runs of at least `min` frames below `pause`, bar short bursts.
+fn pauses(levels: &[f32], pause: f32, min: usize) -> Vec<Range<usize>> {
+    let levels = smoothed(levels);
+    let mut runs = Vec::new();
+    let mut from = 0;
+    for i in 0..=levels.len() {
+        if levels.get(i).is_some_and(|&db| db < pause) {
+            continue;
+        }
+        if i - from >= min {
+            runs.push(from..i);
+        }
+        from = i + 1;
+    }
+    runs
 }
 
 /// Frames below this level (dBFS) are a pause, not speech.
@@ -408,18 +496,18 @@ fn percentile(values: &[f32], p: f64) -> f32 {
     sorted[((sorted.len() - 1) as f64 * p).round() as usize]
 }
 
-/// Tells which mic chunks may contain the other side's voice, from the
-/// loudness of both streams. With headphones none do, whatever the other side
-/// says, so the user's lines need not wait for its transcript (bar the odd
-/// chance match).
+/// Tells which parts of the mic's audio may contain the other side's voice:
+/// those said while it talks. Only those lines need to wait for its transcript,
+/// with speakers or headphones alike. (Whether there is an echo at all can't be
+/// told quickly enough from the audio: a faint one in a noisy room took minutes.)
 #[derive(Default)]
 struct EchoDetector {
     /// Frame index of `others_db[0]` within the system audio stream.
     base: usize,
     /// dBFS of the other side's recent frames.
     others_db: VecDeque<f32>,
-    /// What is left of `ECHO_MEMORY_FRAMES` since an echo was last heard.
-    memory: usize,
+    /// How many frames the mic hears the other side late, as last measured.
+    lag: isize,
 }
 
 impl EchoDetector {
@@ -431,49 +519,102 @@ impl EchoDetector {
         }
     }
 
-    /// Whether the mic chunk `samples` starting at frame `from` may contain an echo.
-    fn may_echo(&mut self, from: usize, samples: &[f32]) -> bool {
-        let frames = samples.len() / VAD_FRAME_SIZE;
-        if !self.others_active(from, from + frames) {
-            return false;
+    /// The mic chunk, cut so that the other side's echo and the user's own words
+    /// are apart where possible, with `may_echo` set.
+    fn check(&mut self, chunk: Chunk) -> Vec<Chunk> {
+        let from = chunk.start / VAD_FRAME_SIZE;
+        if let Some(lag) = self.follows_others(from, &chunk.levels()) {
+            self.lag = lag;
         }
-        let mic_db: Vec<f32> = samples.chunks_exact(VAD_FRAME_SIZE).map(frame_dbfs).collect();
-        if self.follows_others(from, &mic_db) {
-            self.memory = ECHO_MEMORY_FRAMES;
-            return true;
-        }
-        let possible = self.memory > 0;
-        self.memory = self.memory.saturating_sub(frames);
-        possible
+        let talk_level = self.talk_level();
+        // An echo much quieter than the user counts as a pause before their
+        // words, so what precedes those has to be judged on its own.
+        chunk.split_at_speech().into_iter().flat_map(|piece| self.split_turns(piece, talk_level)).collect()
     }
 
-    /// Whether the other side was talking during frames `from..to`.
-    fn others_active(&self, from: usize, to: usize) -> bool {
-        let from = from.max(self.base);
-        let to = to.min(self.base + self.others_db.len());
-        if from >= to {
-            return false;
-        }
-        let loud = self.others_db.range(from - self.base..to - self.base).filter(|&&db| db > OTHERS_ACTIVE_DBFS).count();
-        loud as f64 / (to - from) as f64 >= OTHERS_ACTIVE_SHARE
-    }
-
-    /// Whether the mic's loudness from frame `from` on follows the other side's
-    /// at some delay. Delays that leave less than half the chunk to compare are skipped.
-    fn follows_others(&self, from: usize, mic_db: &[f32]) -> bool {
+    /// The delay at which the mic's loudness from frame `from` on follows the
+    /// other side's best, if it does. Delays that leave less than half the chunk
+    /// to compare are skipped.
+    fn follows_others(&self, from: usize, mic_db: &[f32]) -> Option<isize> {
         let level = |db: &f32| db.max(ECHO_LEVEL_FLOOR_DBFS);
-        (ECHO_MIN_LAG_FRAMES..=ECHO_MAX_LAG_FRAMES).any(|lag| {
+        (ECHO_MIN_LAG_FRAMES..=ECHO_MAX_LAG_FRAMES).filter_map(|lag| {
             // Mic frame `from + k` against the other side's `lag` frames earlier.
             let offset = from as isize - lag - self.base as isize;
             let first = (-offset).max(0) as usize;
             let last = (self.others_db.len() as isize - offset).clamp(0, mic_db.len() as isize) as usize;
             if last <= first || (last - first) * 2 < mic_db.len() {
-                return false;
+                return None;
             }
             let others = self.others_db.range((first as isize + offset) as usize..(last as isize + offset) as usize);
             let needed = ECHO_CORRELATION / ((last - first) as f32).sqrt();
-            correlation(mic_db[first..last].iter().map(level), others.map(level)) >= needed
+            let r = correlation(mic_db[first..last].iter().map(level), others.map(level));
+            (r >= needed).then_some((lag, r / needed))
         })
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(lag, _)| lag)
+    }
+
+    /// Split a mic chunk at its pauses where the other side starts or stops
+    /// talking. Only the pieces they talk in may echo.
+    fn split_turns(&self, chunk: Chunk, talk_level: f32) -> Vec<Chunk> {
+        let levels = chunk.levels();
+        let from = chunk.start / VAD_FRAME_SIZE;
+        let mut cuts = Vec::new();
+        // Whether the other side talks in each piece.
+        let mut theirs: Vec<bool> = Vec::new();
+        // Go through the stretches of sound between the mic's pauses.
+        let mut sound_from = 0;
+        // The longest pause since the last sound it was clear whose turn it was in.
+        let mut gap: Range<usize> = 0..0;
+        let end = levels.len()..levels.len();
+        for pause in pauses(&levels, chunk.pause, TURN_GAP_FRAMES).into_iter().chain([end]) {
+            // A shorter sound ("はい") doesn't tell; it stays with what it is closer to.
+            if pause.start - sound_from >= TURN_GAP_FRAMES {
+                let talking = self.talk_during(from + sound_from, from + pause.start, talk_level);
+                if theirs.last().is_some_and(|&last| last != talking) {
+                    cuts.push((gap.start + gap.end) / 2);
+                }
+                if theirs.last() != Some(&talking) {
+                    theirs.push(talking);
+                }
+                gap = 0..0;
+            }
+            sound_from = pause.end;
+            if pause.len() > gap.len() {
+                gap = pause;
+            }
+        }
+        if theirs.is_empty() {
+            theirs.push(self.talk_during(from, from + levels.len(), talk_level));
+        }
+        let mut pieces = chunk.split(&cuts);
+        for (piece, theirs) in pieces.iter_mut().zip(theirs) {
+            piece.may_echo = theirs;
+        }
+        pieces
+    }
+
+    /// The level the other side's speech is above.
+    fn talk_level(&self) -> f32 {
+        if self.others_db.is_empty() {
+            return f32::INFINITY;
+        }
+        // Over two minutes, and high up: they may have said very little lately.
+        let levels: Vec<f32> = self.others_db.iter().copied().collect();
+        let (speech, floor) = (percentile(&levels, 0.95), percentile(&levels, 0.1));
+        if speech - floor < MIN_SPEECH_RANGE_DB {
+            // Nothing but line noise.
+            return f32::INFINITY;
+        }
+        pause_threshold(speech, floor).max(OTHERS_ACTIVE_DBFS)
+    }
+
+    /// Whether the other side is talking in what the mic hears of them during frames `from..to`.
+    fn talk_during(&self, from: usize, to: usize, level: f32) -> bool {
+        let at = |frame: usize| (frame as isize - self.lag - self.base as isize).clamp(0, self.others_db.len() as isize) as usize;
+        let levels: Vec<f32> = self.others_db.range(at(from)..at(to)).copied().collect();
+        let loud = smoothed(&levels).iter().filter(|&&db| db > level).count();
+        loud as f64 >= OTHERS_ACTIVE_SHARE * (to - from) as f64
     }
 }
 
@@ -523,11 +664,11 @@ pub fn audio_loop(
     let mut pending: [Vec<f32>; 2] = [Vec::new(), Vec::new()];
     let mut since_flush = 0usize;
 
-    let send = |mut chunk: Chunk, echo: &mut EchoDetector| {
-        if chunk.source == Source::Me && !chunk.silent {
-            chunk.may_echo = echo.may_echo(chunk.start / VAD_FRAME_SIZE, &chunk.samples);
+    let send = |chunk: Chunk, echo: &mut EchoDetector| {
+        let pieces = if chunk.source == Source::Me && !chunk.silent { echo.check(chunk) } else { chunk.split_at_speech() };
+        for piece in pieces {
+            let _ = chunk_tx.send(piece);
         }
-        let _ = chunk_tx.send(chunk);
     };
 
     while let Some((source, frame)) = inputs.next_frame() {
@@ -624,13 +765,15 @@ fn is_echo(mine: &str, theirs: &str) -> bool {
 
 /// The text of a non-silent chunk, or "" when it is not speech.
 /// `has_speech` runs the VAD over 16 kHz mono samples and `transcribe` the ASR.
+/// `speech_until` is when the chunk's source was last sure to be speaking (seconds).
 ///
 /// The VAD is a second opinion, not a gate: a chunk it hears speech in is
 /// always kept. One it hears none in is skipped if it doesn't stand out from
-/// the noise floor, and otherwise transcribed but kept only with at least
-/// `MIN_UNHEARD_LETTERS` letters.
+/// the noise floor (nor has any sound of the user's, right after speech), and otherwise
+/// transcribed but kept only with at least `MIN_UNHEARD_LETTERS` letters.
 fn recognize(
     chunk: &Chunk,
+    speech_until: &mut f64,
     has_speech: &mut impl FnMut(&[f32]) -> Result<bool>,
     transcribe: &mut impl FnMut(&[f32]) -> Result<String>,
 ) -> Result<String> {
@@ -638,7 +781,10 @@ fn recognize(
         log::warn!("VAD failed ({e:#}); treating the chunk as speech");
         true
     });
-    if !speech && !chunk.prominent {
+    if speech || chunk.prominent {
+        *speech_until = chunk.end_sec();
+    } else if chunk.may_echo || chunk.start_sec() - *speech_until > SPEECH_GOES_ON_SEC || !chunk.has_sound() {
+        // (A faint sound while the other side talks is most likely their echo.)
         return Ok(String::new());
     }
     let text = transcribe(&chunk.samples)?.trim().to_string();
@@ -652,7 +798,7 @@ fn recognize(
 
 /// Transcribe chunks as they come until the audio thread is done (see
 /// `recognize` for `has_speech` and `transcribe`), handing each non-empty
-/// line to `on_line`. A mic line that may contain an echo of the other side is
+/// line to `on_line`. A mic line said while the other side talked is
 /// held until the other side's transcript covers its time, and dropped if it
 /// is one.
 pub fn asr_worker(
@@ -665,6 +811,7 @@ pub fn asr_worker(
     // The other side's recent lines, and how far its stream is transcribed (seconds).
     let mut theirs: VecDeque<Line> = VecDeque::new();
     let mut others_done = 0.0f64;
+    let mut speech_until = [f64::NEG_INFINITY; 2];
 
     // Publish held lines the other side's transcript now covers, dropping echoes.
     let release = |held: &mut Vec<Line>, theirs: &VecDeque<Line>, upto: f64, on_line: &mut dyn FnMut(Line)| {
@@ -691,7 +838,7 @@ pub fn asr_worker(
         let text = if chunk.silent {
             String::new()
         } else {
-            match recognize(&chunk, &mut has_speech, &mut transcribe) {
+            match recognize(&chunk, &mut speech_until[chunk.source.index()], &mut has_speech, &mut transcribe) {
                 Ok(text) => text,
                 Err(e) => {
                     log::error!("Chunk transcription failed: {e:#}");
@@ -837,6 +984,42 @@ mod tests {
         assert!(chunks[0].1 > 11.0, "{chunks:?}");
     }
 
+    /// `(start, end)` in seconds of each piece `audio`'s chunks are cut into at speech.
+    fn split_at_speech(audio: &[f32]) -> Vec<(f64, f64)> {
+        let mut chunker = Chunker::new(Source::Others);
+        let mut chunks: Vec<Chunk> = audio.chunks(VAD_FRAME_SIZE).filter_map(|f| chunker.push(f)).collect();
+        chunks.extend(chunker.flush());
+        let pieces: Vec<Chunk> = chunks.into_iter().flat_map(Chunk::split_at_speech).collect();
+        let samples: Vec<f32> = pieces.iter().flat_map(|c| c.samples.iter().copied()).collect();
+        assert!(samples == audio, "audio was lost or reordered");
+        pieces.iter().map(|c| (c.start_sec(), c.end_sec())).collect()
+    }
+
+    #[test]
+    fn speech_after_a_long_pause_gets_a_chunk_of_its_own() {
+        // 6 s of room noise with a 64 ms click in it, then speech 14 dB above it.
+        let mut audio = noise(14.0, -40.0);
+        let voice = 10f32.powf(-26.0 / 20.0) * 2f32.sqrt();
+        for (from, to) in [(3.0, 3.064), (6.0, 10.0)] {
+            for (s, t) in audio[samples(from)..samples(to)].iter_mut().zip(tone(to - from, voice)) {
+                *s += t;
+            }
+        }
+        let got = split_at_speech(&audio);
+        assert!((5.5..5.9).contains(&got[0].1), "{got:?}");
+        assert!((10.0..10.6).contains(&got[1].1), "{got:?}");
+    }
+
+    #[test]
+    fn a_shorter_pause_stays_with_the_speech_after_it() {
+        let mut audio = noise(8.0, -40.0);
+        for (s, t) in audio[samples(1.5)..samples(6.0)].iter_mut().zip(tone(4.5, 0.07)) {
+            *s += t;
+        }
+        assert_eq!(split_at_speech(&audio)[0].0, 0.0);
+        assert!(split_at_speech(&audio)[0].1 > 6.0);
+    }
+
     #[test]
     fn a_short_pause_before_the_minimum_length_does_not_cut() {
         let mut audio = tone(2.0, 0.3);
@@ -914,31 +1097,43 @@ mod tests {
 
     /// `may_echo` for each 8 s of mic audio against the other side's levels.
     fn may_echo(mic: &[f32], others: &[f32]) -> Vec<bool> {
+        checked(mic, others).iter().map(|pieces| pieces.iter().any(|c| c.may_echo)).collect()
+    }
+
+    /// The pieces each 8 s of mic audio is cut into.
+    fn checked(mic: &[f32], others: &[f32]) -> Vec<Vec<Chunk>> {
         let mut echo = EchoDetector::default();
         let mut out = Vec::new();
-        for (i, chunk) in mic.chunks_exact(CHUNK_FRAMES * VAD_FRAME_SIZE).enumerate() {
+        for (i, samples) in mic.chunks_exact(CHUNK_FRAMES * VAD_FRAME_SIZE).enumerate() {
             others[i * CHUNK_FRAMES..(i + 1) * CHUNK_FRAMES].iter().for_each(|&db| echo.push_others(db));
-            out.push(echo.may_echo(i * CHUNK_FRAMES, chunk));
+            let mut chunk = chunk(Source::Me, 0.0, 0.0, false);
+            (chunk.start, chunk.samples) = (i * CHUNK_FRAMES * VAD_FRAME_SIZE, samples.to_vec());
+            out.push(echo.check(chunk));
         }
         out
     }
 
     #[test]
-    fn speakers_picked_up_by_the_mic_may_echo() {
+    fn whatever_the_mic_hears_while_the_other_side_talks_may_echo() {
         let others = talk(3 * CHUNK_FRAMES, 11);
-        // From a loud speaker nearby to a faint one, up to 1.5 s behind (late tap, Bluetooth).
-        for (lag, db) in [(0, 6.0), (3, 12.0), (12, 20.0), (47, 12.0)] {
-            let mic = audio_at(&echo_of(&others, lag, db), -60.0);
-            assert_eq!(may_echo(&mic, &others), [true; 3], "lag {lag}, {db} dB");
+        // From a loud speaker nearby to a faint one in a noisy room, up to 1.5 s
+        // behind (late tap, Bluetooth), from the first chunk on.
+        for (lag, db, room) in [(0, 6.0, -60.0), (3, 12.0, -60.0), (12, 20.0, -60.0), (47, 12.0, -60.0), (6, 20.0, -40.0)] {
+            let mic = audio_at(&echo_of(&others, lag, db), room);
+            assert_eq!(may_echo(&mic, &others), [true; 3], "lag {lag}, {db} dB, room {room}");
         }
+        // Headphones: the user talks at the same time.
+        assert_eq!(may_echo(&audio_at(&talk(others.len(), 97), -60.0), &others), [true; 3]);
     }
 
     #[test]
-    fn with_headphones_nothing_may_echo() {
-        let others = talk(3 * CHUNK_FRAMES, 11);
-        // The user talks at the same time, or sits there silently.
-        assert_eq!(may_echo(&audio_at(&talk(others.len(), 97), -60.0), &others), [false; 3]);
-        assert_eq!(may_echo(&noise(24.0, -50.0), &others), [false; 3]);
+    fn nothing_may_echo_while_the_other_side_is_quiet() {
+        let user = audio_at(&talk(3 * CHUNK_FRAMES, 97), -60.0);
+        let mut others = talk(3 * CHUNK_FRAMES, 11);
+        others[CHUNK_FRAMES..].fill(-120.0);
+        assert_eq!(may_echo(&user, &others), [true, false, false]);
+        // No system audio at all.
+        assert!(EchoDetector::default().check(chunk(Source::Me, 0.0, 4.0, false)).iter().all(|c| !c.may_echo));
     }
 
     #[test]
@@ -949,40 +1144,75 @@ mod tests {
         assert_eq!(may_echo(&audio_at(&talk(others.len(), 97), -60.0), &others), [false; 3]);
     }
 
-    /// The echo is heard in the first chunk only; then the user's voice covers it.
-    fn echo_then_user(others: &[f32]) -> Vec<f32> {
-        let mut levels = echo_of(others, 3, 12.0);
-        levels[CHUNK_FRAMES..].copy_from_slice(&talk(others.len(), 97)[CHUNK_FRAMES..]);
-        audio_at(&levels, -60.0)
+    #[test]
+    fn the_delay_of_the_echo_is_measured() {
+        let others = talk(CHUNK_FRAMES, 11);
+        for lag in [0, 6, 47] {
+            let mut echo = EchoDetector::default();
+            others.iter().for_each(|&db| echo.push_others(db));
+            let levels = echo_of(&others, lag, 12.0);
+            assert_eq!(echo.follows_others(0, &levels), Some(lag as isize));
+        }
+        // Unrelated speech has none.
+        let mut echo = EchoDetector::default();
+        others.iter().for_each(|&db| echo.push_others(db));
+        assert_eq!(echo.follows_others(0, &talk(CHUNK_FRAMES, 97)), None);
+    }
+
+    /// `(from, to, may_echo)` of each piece, in frames from the start of its 8 s.
+    fn spans(pieces: &[Chunk]) -> Vec<(usize, usize, bool)> {
+        let start = pieces[0].start;
+        let frame = |at: usize| (at - start) / VAD_FRAME_SIZE;
+        pieces.iter().map(|c| (frame(c.start), frame(c.start + c.samples.len()), c.may_echo)).collect()
     }
 
     #[test]
-    fn an_echo_stays_possible_for_a_while_after_it_was_heard() {
-        let others = talk(20 * CHUNK_FRAMES, 11);
-        let got = may_echo(&echo_then_user(&others), &others);
-        // The chunk it was heard in, and 120 s (15 chunks, less rounding) after it.
-        let held = got.iter().take_while(|&&e| e).count();
-        assert!((16..=17).contains(&held), "{got:?}");
-        assert!(got[held..].iter().all(|&e| !e), "{got:?}");
+    fn an_echo_and_the_users_reply_are_cut_apart() {
+        // In the second 8 s the other side finishes, and after 0.5 s the user
+        // answers. Only the echo waits for the other side's transcript.
+        for (turn, others_share) in [(120, "half"), (40, "a word or two")] {
+            let mut others = talk(2 * CHUNK_FRAMES, 11);
+            others[CHUNK_FRAMES + turn..].fill(-120.0);
+            let lag = 6;
+            let mut mic = echo_of(&others, lag, 12.0);
+            let reply = CHUNK_FRAMES + turn + lag + 16;
+            mic[reply..].copy_from_slice(&talk(2 * CHUNK_FRAMES, 97)[reply..]);
+            let got = spans(&checked(&audio_at(&mic, -60.0), &others)[1]);
+            assert_eq!(got.len(), 2, "{others_share}: {got:?}");
+            let cut = got[0].1;
+            let reply = (reply..).find(|&i| mic[i] > -50.0).unwrap() - CHUNK_FRAMES;
+            assert!((turn + lag..reply).contains(&cut), "{others_share}: {got:?}");
+            assert_eq!(got, [(0, cut, true), (cut, CHUNK_FRAMES, false)], "{others_share}");
+        }
     }
 
     #[test]
-    fn the_users_monologue_does_not_make_an_echo_forgotten() {
-        // The other side is quiet for 144 s, then answers.
-        let mut others = talk(20 * CHUNK_FRAMES, 11);
-        others[CHUNK_FRAMES..19 * CHUNK_FRAMES].fill(-120.0);
-        let got = may_echo(&echo_then_user(&others), &others);
-        assert!(got[0] && got[19], "{got:?}");
-        assert!(got[1..19].iter().all(|&e| !e), "{got:?}");
+    fn an_echo_quieter_than_the_users_pauses_still_waits() {
+        // Next to the user's voice, the first 4 s (all echo) pass for a pause.
+        let turn = CHUNK_FRAMES / 2;
+        let mut others = talk(CHUNK_FRAMES, 11);
+        others[turn..].fill(-120.0);
+        let mut mic = echo_of(&others, 3, 20.0);
+        mic[turn + 16..].copy_from_slice(&talk(CHUNK_FRAMES, 97)[turn + 16..]);
+        let mut echo = EchoDetector::default();
+        others.iter().for_each(|&db| echo.push_others(db));
+        let mut chunk = chunk(Source::Me, 0.0, 0.0, false);
+        (chunk.samples, chunk.pause) = (audio_at(&mic, -60.0), -32.0);
+        let got = spans(&echo.check(chunk));
+        assert!(got.len() == 2 && got[0].2 && !got[1].2, "{got:?}");
     }
 
     #[test]
-    fn nothing_may_echo_while_the_other_side_is_quiet() {
-        let mut others = talk(2 * CHUNK_FRAMES, 11);
-        let mic = audio_at(&echo_of(&others, 3, 12.0), -60.0);
-        others[CHUNK_FRAMES..].fill(-120.0);
-        // Even right after an echo.
-        assert_eq!(may_echo(&mic, &others), [true, false]);
+    fn the_users_words_are_not_cut_by_the_other_sides_line_noise() {
+        // They talked for 8 s, then only their line hisses, above `OTHERS_ACTIVE_DBFS`.
+        let mut others = talk(8 * CHUNK_FRAMES, 11);
+        others[CHUNK_FRAMES..].iter_mut().enumerate().for_each(|(i, db)| *db = -40.0 + (i % 7) as f32 * 0.5);
+        let mut mic = echo_of(&others, 3, 12.0);
+        mic[CHUNK_FRAMES + 20..].copy_from_slice(&talk(8 * CHUNK_FRAMES, 97)[CHUNK_FRAMES + 20..]);
+        let got = checked(&audio_at(&mic, -50.0), &others);
+        for pieces in &got[2..] {
+            assert_eq!(spans(pieces), [(0, CHUNK_FRAMES, false)]);
+        }
     }
 
     #[test]
@@ -992,11 +1222,11 @@ mod tests {
             echo.push_others(if i >= OTHERS_HISTORY_FRAMES + 50 { -20.0 } else { -90.0 });
         }
         let end = OTHERS_HISTORY_FRAMES + 100;
-        assert!(echo.others_active(end - 50, end));
-        assert!(!echo.others_active(end - 150, end - 100));
-        // Pruned frames are unknown, not "active".
-        assert!(!echo.others_active(0, 10));
-        assert!(!echo.follows_others(0, &[-20.0; 10]));
+        assert!(echo.talk_during(end - 50, end, -45.0));
+        assert!(!echo.talk_during(end - 150, end - 100, -45.0));
+        // Pruned frames are unknown, not talk.
+        assert!(!echo.talk_during(0, 10, -45.0));
+        assert_eq!(echo.follows_others(0, &[-20.0; 10]), None);
     }
 
     struct NoObserver;
@@ -1118,6 +1348,8 @@ mod tests {
             silent: false,
             prominent: true,
             may_echo,
+            floor: -60.0,
+            pause: -45.0,
         }
     }
 
@@ -1158,6 +1390,7 @@ mod tests {
             let mut called = false;
             let text = recognize(
                 &c,
+                &mut f64::NEG_INFINITY.clone(),
                 &mut |_| Ok(heard),
                 &mut |_| {
                     called = true;
@@ -1178,5 +1411,45 @@ mod tests {
         // …a sentence is speech the VAD missed.
         let missed = "後からデータが取れるようになるといいな";
         assert_eq!(speech(missed, true, false), (missed.to_string(), true));
+    }
+    #[test]
+    fn sound_right_after_speech_is_transcribed_even_if_it_does_not_stand_out() {
+        // `sound` frames 12 dB over the noise, `after` seconds after speech the VAD heard.
+        let transcribed_if = |sound: usize, after: f64, pause: f32, may_echo: bool| {
+            let level = |db: f32| 10f32.powf(db / 20.0);
+            let mut c = chunk(Source::Me, after, after + 4.0, may_echo);
+            (c.prominent, c.floor, c.pause) = (false, -50.0, pause);
+            let frames = c.samples.len() / VAD_FRAME_SIZE;
+            c.samples = (0..frames).flat_map(|i| [level(if i < sound { -38.0 } else { -50.0 }); VAD_FRAME_SIZE]).collect();
+            let mut called = false;
+            let mut ask = |_: &[f32]| {
+                called = true;
+                Ok("それは来週にしましょう".to_string())
+            };
+            recognize(&c, &mut 0.0, &mut |_| Ok(false), &mut ask).unwrap();
+            called
+        };
+        let transcribed = |sound, after, pause| transcribed_if(sound, after, pause, false);
+        assert!(transcribed(40, 2.0, -44.0));
+        // Not while the other side talks: it is more likely their echo.
+        assert!(!transcribed_if(40, 2.0, -44.0, true));
+        // Not once the conversation has stopped…
+        assert!(!transcribed(40, SPEECH_GOES_ON_SEC + 1.0, -44.0));
+        // …nor for noise alone, a click, or when noise and speech can't be told apart.
+        assert!(!transcribed(0, 2.0, -44.0));
+        assert!(!transcribed(2, 2.0, -44.0));
+        assert!(!transcribed(40, 2.0, -55.0));
+    }
+
+    #[test]
+    fn speech_goes_on_from_the_last_chunk_that_had_some() {
+        let mut until = f64::NEG_INFINITY;
+        let mut c = chunk(Source::Me, 10.0, 14.0, false);
+        c.prominent = false;
+        let mut ask = |_: &[f32]| Ok("はい、そうですね".to_string());
+        recognize(&c, &mut until, &mut |_| Ok(false), &mut ask).unwrap();
+        assert_eq!(until, f64::NEG_INFINITY);
+        recognize(&c, &mut until, &mut |_| Ok(true), &mut ask).unwrap();
+        assert_eq!(until, 14.0);
     }
 }
