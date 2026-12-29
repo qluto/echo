@@ -5,6 +5,8 @@ Before each release, rename `## Unreleased` to `## vX.Y.Z — YYYY-MM-DD`, then 
 
 ## Unreleased
 
+## v0.17.1 — 2026-12-29
+
 ### Changed
 - Meetings: what is said appears sooner in rooms with background noise. Echo now notices pauses there instead of waiting up to 15 seconds.
 - Meetings: your own words no longer wait for the other side's transcript unless you were talking at the same time. The wait took several seconds, and could drop your words when both of you said the same thing.
