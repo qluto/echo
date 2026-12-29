@@ -521,6 +521,6 @@ can no longer auto-update**; back it up.
 ### Live Capture Notes (meetings, standby)
 
 - The audio thread must never block on ASR: frames go cpal callback → bounded(256) channel → audio thread, and chunks go audio thread → unbounded channel → ASR worker
-- Chunking constants (4–15 s, pause = 0.5 s at 18 dB below speech, −55 dBFS silence, prominence of 15 dB over the 30 s noise floor) live in `live.rs` and are shared with meetings
+- Chunking constants (4–15 s, pause = 0.5 s at 18 dB below speech, or in a noisy room in the lowest 40% between the noise floor and speech, −55 dBFS silence, prominence of 15 dB over the 30 s noise floor) live in `live.rs` and are shared with meetings
 - No temp WAV files: chunks go to `transcribe_samples` from memory
 - Check changes with `cargo test live_end_to_end -- --ignored --nocapture` against a two-track recording (see the test's doc comment)

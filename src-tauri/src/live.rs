@@ -39,9 +39,15 @@ pub const fn samples(sec: f64) -> usize {
 const MIN_CHUNK_SAMPLES: usize = samples(4.0);
 /// …and at the quietest point once it reaches this length.
 const MAX_CHUNK_SAMPLES: usize = samples(15.0);
-/// A pause is this long stretch at least `PAUSE_DROP_DB` below the chunk's speech level.
+/// A pause is this long stretch below `pause_threshold`: `PAUSE_DROP_DB` below
+/// the chunk's speech level, or in a noisy room, where nothing gets that quiet,
+/// the lowest `PAUSE_FLOOR_SHARE` of the range from the noise floor to speech.
 const PAUSE_FRAMES: usize = samples(0.5) / VAD_FRAME_SIZE;
 const PAUSE_DROP_DB: f32 = 18.0;
+const PAUSE_FLOOR_SHARE: f32 = 0.4;
+/// With less than this between noise floor and "speech", there is no telling
+/// them apart (steady noise, or talk that hasn't paused yet).
+const MIN_SPEECH_RANGE_DB: f32 = 8.0;
 const CUT_PROBE_SAMPLES: usize = samples(0.2);
 const MIN_FINAL_CHUNK_SAMPLES: usize = samples(0.3);
 /// A chunk with no frame above this is not sent to ASR at all.
@@ -335,7 +341,12 @@ impl Chunker {
         Some(self.cut(self.buf.len()))
     }
 
-    fn ends_in_pause(&self) -> bool {
+    /// The room's noise level: what the quietest tenth of the last 30 s stays under.
+    fn noise_floor(&mut self) -> f32 {
+        percentile(self.recent_db.make_contiguous(), 0.1)
+    }
+
+    fn ends_in_pause(&mut self) -> bool {
         if self.frame_db.len() <= PAUSE_FRAMES {
             return false;
         }
@@ -343,7 +354,7 @@ impl Chunker {
         if speech < SILENT_DBFS {
             return false;
         }
-        let threshold = speech - PAUSE_DROP_DB;
+        let threshold = pause_threshold(speech, self.noise_floor());
         self.frame_db[self.frame_db.len() - PAUSE_FRAMES..]
             .iter()
             .all(|&db| db < threshold)
@@ -352,10 +363,10 @@ impl Chunker {
     fn cut(&mut self, at: usize) -> Chunk {
         let rest = self.buf.split_off(at);
         let samples = std::mem::replace(&mut self.buf, rest);
+        let floor = self.noise_floor();
         let frames = at.div_ceil(VAD_FRAME_SIZE).min(self.frame_db.len());
         let chunk_db = &self.frame_db[..frames];
         let silent = chunk_db.iter().all(|&db| db < SILENT_DBFS);
-        let floor = percentile(self.recent_db.make_contiguous(), 0.1);
         let prominent = chunk_db.iter().filter(|&&db| db >= floor + PROMINENCE_DB).count() >= MIN_PROMINENT_FRAMES;
         // Frames straddling the cut are counted on both sides; harmless for a level.
         self.frame_db.drain(..at / VAD_FRAME_SIZE);
@@ -363,6 +374,16 @@ impl Chunker {
         self.start += at;
         chunk
     }
+}
+
+/// Frames below this level (dBFS) are a pause, not speech.
+fn pause_threshold(speech: f32, floor: f32) -> f32 {
+    let fixed = speech - PAUSE_DROP_DB;
+    let range = speech - floor;
+    if range < MIN_SPEECH_RANGE_DB {
+        return fixed;
+    }
+    fixed.max(floor + PAUSE_FLOOR_SHARE * range)
 }
 
 fn percentile(values: &[f32], p: f64) -> f32 {
@@ -698,6 +719,48 @@ mod tests {
         assert!((5.2..5.6).contains(&chunks[0].1), "{chunks:?}");
         assert_eq!(chunks[0].1, chunks[1].0);
         assert!((chunks[1].1 - 9.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn the_pause_threshold_follows_the_noise_floor() {
+        // Quiet room: 18 dB below speech, wherever the floor is.
+        assert_eq!(pause_threshold(-20.0, -70.0), -38.0);
+        // Noise 14 dB below speech: nothing drops by 18 dB; the threshold sits above the noise.
+        let noisy = pause_threshold(-26.0, -40.0);
+        assert!((-36.0..-33.0).contains(&noisy), "{noisy}");
+        // No contrast: not a reason to call it all a pause.
+        assert_eq!(pause_threshold(-40.0, -44.0), -58.0);
+    }
+
+    #[test]
+    fn a_pause_in_a_noisy_room_cuts() {
+        // Speech 14 dB above the room, pausing at 6–7 s. It ends before the
+        // maximum length, so only noticing the pause can cut it.
+        let mut audio = noise(12.0, -40.0);
+        let voice = 10f32.powf(-26.0 / 20.0) * 2f32.sqrt();
+        for range in [1.0..6.0, 7.0..12.0] {
+            let at = samples(range.start)..samples(range.end);
+            for (s, t) in audio[at].iter_mut().zip(tone(5.0, voice)) {
+                *s += t;
+            }
+        }
+        let chunks = chunk_all(&audio);
+        assert_eq!(chunks.len(), 2, "{chunks:?}");
+        assert!((6.2..6.8).contains(&chunks[0].1), "{chunks:?}");
+    }
+
+    #[test]
+    fn a_dip_that_stays_above_the_noise_is_not_a_pause() {
+        // Between words the voice drops by 8 dB but not into the room's noise.
+        let voice = |db: f32| 10f32.powf(db / 20.0) * 2f32.sqrt();
+        let mut audio = noise(12.0, -44.0);
+        for (from, to, db) in [(1.0, 6.0, -26.0), (6.0, 7.0, -34.0), (7.0, 11.0, -26.0)] {
+            for (s, t) in audio[samples(from)..samples(to)].iter_mut().zip(tone(to - from, voice(db))) {
+                *s += t;
+            }
+        }
+        let chunks = chunk_all(&audio);
+        assert!(chunks[0].1 > 11.0, "{chunks:?}");
     }
 
     #[test]
