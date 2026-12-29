@@ -410,7 +410,8 @@ fn percentile(values: &[f32], p: f64) -> f32 {
 
 /// Tells which mic chunks may contain the other side's voice, from the
 /// loudness of both streams. With headphones none do, whatever the other side
-/// says, so the user's lines need not wait for its transcript.
+/// says, so the user's lines need not wait for its transcript (bar the odd
+/// chance match).
 #[derive(Default)]
 struct EchoDetector {
     /// Frame index of `others_db[0]` within the system audio stream.

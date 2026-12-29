@@ -7,7 +7,7 @@ Before each release, rename `## Unreleased` to `## vX.Y.Z — YYYY-MM-DD`, then 
 
 ### Changed
 - Meetings: what is said appears sooner in rooms with background noise. Echo now notices pauses there instead of waiting up to 15 seconds.
-- Meetings: with headphones, your own words no longer wait for the other side's transcript (several seconds), and are no longer dropped when both of you say the same thing. With speakers, they are still checked for echo.
+- Meetings: with headphones, your own words now rarely wait for the other side's transcript (it took several seconds), or get dropped because both of you said the same thing. With speakers, they are still checked for echo.
 - Meetings: the meeting window uses about half the CPU power while recording.
 
 ## v0.17.0 — 2026-12-03
